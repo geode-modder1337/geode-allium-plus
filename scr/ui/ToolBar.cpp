@@ -1,8 +1,10 @@
+
 #include "ToolBar.hpp"
 #include "UIHelpers.hpp"
 #include "EditorInput.hpp"
 
 #include "../ArtStudioPopup.hpp"
+#include "../ArtStudioSettingsPopup.hpp"
 #include "../ObjectBrushPopup.hpp"
 #include "../ShapeEditorPopup.hpp"
 #include "../ShapePresetsPopup.hpp"
@@ -54,19 +56,17 @@ namespace art_studio_ui {
             buttons.push_back(button);
         };
 
-
-        // OBJECT BRUSH SETTINGS — FIRST BUTTON
+        // SETTINGS — FIRST BUTTON
 
         addButton(
             "Settings.png"_spr,
             "allium-plus-brush-settings",
             [](CCMenuItemSpriteExtra*) {
-                if (auto popup = ObjectBrushPopup::create()) {
+                if (auto popup = ArtStudioSettingsPopup::create()) {
                     popup->show();
                 }
             }
         );
-
 
         // OBJECT SETTINGS
 
@@ -80,7 +80,6 @@ namespace art_studio_ui {
             }
         );
 
-
         // OBJECT BRUSH
 
         addButton(
@@ -89,9 +88,23 @@ namespace art_studio_ui {
             [](CCMenuItemSpriteExtra*) {
                 g_brushSource = static_cast<BrushSource>(
                     std::clamp(
-                        Mod::get()->getSavedValue<int>("brush-source", 0),
+                        Mod::get()->getSavedValue<int>(
+                            "brush-source",
+                            0
+                        ),
                         0,
                         1
+                    )
+                );
+
+                g_brushMode = static_cast<BrushMode>(
+                    std::clamp(
+                        Mod::get()->getSavedValue<int>(
+                            "brush-mode",
+                            0
+                        ),
+                        0,
+                        3
                     )
                 );
 
@@ -123,7 +136,6 @@ namespace art_studio_ui {
             }
         );
 
-
         // SHAPE EDITOR
 
         addButton(
@@ -135,7 +147,6 @@ namespace art_studio_ui {
                 }
             }
         );
-
 
         // SHAPE PRESETS
 
@@ -156,7 +167,6 @@ namespace art_studio_ui {
                 }
             }
         );
-
 
         // LASSO TOOL
 
@@ -187,7 +197,6 @@ namespace art_studio_ui {
             }
         );
 
-
         // FILL TOOL
 
         addButton(
@@ -212,7 +221,6 @@ namespace art_studio_ui {
                 fill_tool::setActive(enable);
             }
         );
-
 
         // TEXT STUDIO
 
