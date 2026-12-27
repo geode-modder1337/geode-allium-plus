@@ -23,10 +23,7 @@ protected:
     cocos2d::CCLabelBMFont* m_status = nullptr;
     geode::TextInput* m_textInput = nullptr;
 
-    // Фон области предпросмотра.
     cocos2d::CCDrawNode* m_fontPreviewBackground = nullptr;
-
-    // Обычный растровый текст, созданный выбранным TTF.
     cocos2d::CCLabelTTF* m_fontPreview = nullptr;
 
     void addButton(
@@ -163,7 +160,6 @@ protected:
     }
 
     void updateFontPreview() {
-        // Удаляем предыдущую растровую надпись.
         if (m_fontPreview) {
             m_fontPreview->removeFromParentAndCleanup(true);
             m_fontPreview = nullptr;
@@ -173,8 +169,6 @@ protected:
             return;
         }
 
-        // Рисуем только фон области предпросмотра.
-        // Здесь больше нет построения полигонов или треугольников.
         m_fontPreviewBackground->clear();
 
         auto size = m_fontPreviewBackground->getContentSize();
@@ -194,7 +188,6 @@ protected:
             ccc4f(0.18f, 0.42f, 0.62f, 0.9f)
         );
 
-        // Получаем текст.
         std::string text = m_textInput
             ? m_textInput->getString()
             : std::string{};
@@ -203,7 +196,6 @@ protected:
             return;
         }
 
-        // Получаем выбранный шрифт.
         auto paths = text_studio::getFontPaths();
         int selected = text_studio::getSelectedFont();
 
@@ -217,8 +209,6 @@ protected:
 
         std::string const& fontPath = paths[selected];
 
-        // Проверяем, что файл существует, читается
-        // и хотя бы имеет корректную сигнатуру шрифта.
         auto fontDataResult = utils::file::readBinary(
             asp::fs::Path{fontPath}
         );
@@ -266,19 +256,6 @@ protected:
             return;
         }
 
-        // ВАЖНО:
-        // CCLabelTTF самостоятельно растеризует текст
-        // выбранным TTF-файлом.
-        //
-        // Мы НЕ вызываем:
-        // - TTFFontParser::parse_data()
-        // - buildGlyphShapes()
-        // - triangulateGlyph()
-        // - textStudioDrawFontPreview()
-        //
-        // Поэтому мини-предпросмотр больше не зависит
-        // от геометрического генератора Text Studio.
-
         auto label = cocos2d::CCLabelTTF::create(
             text.c_str(),
             fontPath.c_str(),
@@ -293,7 +270,7 @@ protected:
         }
 
         label->setAnchorPoint({0.5f, 0.5f});
-        label->setPosition({170.f, 112.f});
+        label->setPosition({170.f, 124.f});
         label->setFontFillColor(ccc3(115, 195, 255));
 
         m_mainLayer->addChild(label);
@@ -419,12 +396,14 @@ protected:
 
         m_textInput->setString(savedText);
 
-        // Создаём отдельный узел фона предпросмотра.
         m_fontPreviewBackground = cocos2d::CCDrawNode::create();
 
         if (m_fontPreviewBackground) {
             m_fontPreviewBackground->setContentSize({300.f, 48.f});
-            m_fontPreviewBackground->setPosition({170.f, 112.f});
+
+            // Подняли фон предпросмотра на 12 единиц.
+            m_fontPreviewBackground->setPosition({170.f, 124.f});
+
             m_mainLayer->addChild(m_fontPreviewBackground);
         }
 
