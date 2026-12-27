@@ -1,3 +1,4 @@
+
 #pragma once
 
 #include "TextStudioCore.hpp"
@@ -182,17 +183,12 @@ protected:
             ? m_textInput->getString()
             : std::string{};
 
-        bool rendered = textStudioDrawCleanFontPreview(
+        textStudioDrawCleanFontPreview(
             m_fontPreview,
             text,
             size.width,
             size.height
         );
-
-        if (!rendered && !text.empty()) {
-            // Оставляем аккуратную пустую область,
-            // если шрифт или текст не удалось отобразить.
-        }
     }
 
     void removeSelectedFont() {
@@ -218,7 +214,7 @@ protected:
                 ? names[selected]
                 : "selected font";
 
-        FLAlertLayer::create(
+        geode::createQuickPopup(
             "REMOVE FONT",
             fmt::format(
                 "Remove <cy>{}</c> from your font library? The imported font file will also be deleted.",
@@ -243,7 +239,7 @@ protected:
 
                 updateFontInfo();
             }
-        )->show();
+        );
     }
 
     void onPreviewOrApply() {
