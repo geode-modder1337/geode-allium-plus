@@ -55,4 +55,10 @@ void shapeEditorMoveEdit(ShapePoint point);
 void shapeEditorEndEdit();
 std::vector<ShapePoint> shapeEditorBuildOutline();
 bool shapeEditorGenerateTriangles();
+
+// Used by Text Editor to generate each glyph as its own linked group.
+bool shapeEditorGenerateTriangleGroups(
+    std::vector<std::vector<ShapeTriangle>> const& groups
+);
+
 void updateShapeEditorPreview();
