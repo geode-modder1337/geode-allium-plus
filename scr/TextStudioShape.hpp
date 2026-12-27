@@ -32,6 +32,15 @@ bool textStudioDrawFontPreview(
     float height
 );
 
+// Отдельный рендерер предпросмотра TTF.
+// Не изменяет геометрию уже открытого текстового чертежа.
+bool textStudioDrawCleanFontPreview(
+    cocos2d::CCDrawNode* node,
+    std::string const& text,
+    float width,
+    float height
+);
+
 void textStudioUpdatePreview();
 bool textStudioBeginEdit(TextStudioPoint point);
 void textStudioMoveEdit(TextStudioPoint point);
