@@ -95,7 +95,9 @@ protected:
     }
 
     void saveText() {
-        if (!m_textInput) return;
+        if (!m_textInput) {
+            return;
+        }
 
         Mod::get()->setSavedValue(
             "text-studio-text",
@@ -145,13 +147,17 @@ protected:
 
                 auto popup = TextStudioPopup::create();
 
-                if (popup) popup->show();
+                if (popup) {
+                    popup->show();
+                }
             }
         );
     }
 
     void updateFontPreview() {
-        if (!m_fontPreview) return;
+        if (!m_fontPreview) {
+            return;
+        }
 
         m_fontPreview->clear();
 
@@ -176,12 +182,68 @@ protected:
             ? m_textInput->getString()
             : std::string{};
 
-        textStudioDrawFontPreview(
+        bool rendered = textStudioDrawCleanFontPreview(
             m_fontPreview,
             text,
             size.width,
             size.height
         );
+
+        if (!rendered && !text.empty()) {
+            // Оставляем аккуратную пустую область,
+            // если шрифт или текст не удалось отобразить.
+        }
+    }
+
+    void removeSelectedFont() {
+        auto paths = text_studio::getFontPaths();
+
+        if (paths.empty()) {
+            return;
+        }
+
+        int selected = text_studio::getSelectedFont();
+
+        if (
+            selected < 0 ||
+            selected >= static_cast<int>(paths.size())
+        ) {
+            return;
+        }
+
+        auto names = text_studio::getFontNames();
+
+        std::string fontName =
+            selected < static_cast<int>(names.size())
+                ? names[selected]
+                : "selected font";
+
+        FLAlertLayer::create(
+            "REMOVE FONT",
+            fmt::format(
+                "Remove <cy>{}</c> from your font library? The imported font file will also be deleted.",
+                fontName
+            ),
+            "CANCEL",
+            "REMOVE",
+            [this, selected](FLAlertLayer*, bool confirmed) {
+                if (!confirmed) {
+                    return;
+                }
+
+                if (!text_studio::removeFont(selected)) {
+                    FLAlertLayer::create(
+                        "Text Editor",
+                        "Could not remove this font file.",
+                        "OK"
+                    )->show();
+
+                    return;
+                }
+
+                updateFontInfo();
+            }
+        )->show();
     }
 
     void onPreviewOrApply() {
@@ -260,13 +322,14 @@ protected:
             m_mainLayer->addChild(m_fontPreview);
         }
 
-        addButton("PREV", 65.f, 75.f, [this]() {
+        addButton("PREV", 48.f, 75.f, [this]() {
             auto paths = text_studio::getFontPaths();
 
-            if (paths.empty()) return;
+            if (paths.empty()) {
+                return;
+            }
 
-            int selected =
-                text_studio::getSelectedFont() - 1;
+            int selected = text_studio::getSelectedFont() - 1;
 
             if (selected < 0) {
                 selected = static_cast<int>(paths.size()) - 1;
@@ -276,17 +339,22 @@ protected:
             updateFontInfo();
         });
 
-        addButton("IMPORT", 170.f, 75.f, [this]() {
+        addButton("IMPORT", 128.f, 75.f, [this]() {
             openFontPicker();
         });
 
-        addButton("NEXT", 275.f, 75.f, [this]() {
+        addButton("REMOVE", 212.f, 75.f, [this]() {
+            removeSelectedFont();
+        });
+
+        addButton("NEXT", 292.f, 75.f, [this]() {
             auto paths = text_studio::getFontPaths();
 
-            if (paths.empty()) return;
+            if (paths.empty()) {
+                return;
+            }
 
-            int selected =
-                text_studio::getSelectedFont() + 1;
+            int selected = text_studio::getSelectedFont() + 1;
 
             if (selected >= static_cast<int>(paths.size())) {
                 selected = 0;
