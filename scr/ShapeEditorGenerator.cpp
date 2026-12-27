@@ -1207,3 +1207,124 @@ bool shapeEditorGenerateTriangles() {
 
     return true;
 }
+
+// Text Editor generation path: each glyph is processed with the regular
+// Shape Editor polygon settings and grouped independently from other glyphs.
+bool shapeEditorGenerateTriangleGroups(
+    std::vector<std::vector<ShapeTriangle>> const& groups
+) {
+    auto editor = LevelEditorLayer::get();
+
+    if (!editor || !editor->m_objectLayer) {
+        return false;
+    }
+
+    auto ui = EditorUI::get();
+
+    int colorID = 0;
+    if (ui && ui->m_selectedObject && ui->m_selectedObject->m_baseColor) {
+        colorID = ui->m_selectedObject->m_baseColor->m_colorID;
+    }
+
+    auto allObjects = cocos2d::CCArray::create();
+    if (!allObjects) return false;
+
+    constexpr double OBJECT_SCALE = 30.0;
+    constexpr double PI = 3.14159265358979323846;
+
+    bool generatedAny = false;
+
+    for (auto const& sourceGroup : groups) {
+        if (sourceGroup.empty()) continue;
+
+        // Apply the same independent Triangle Padding, Random Anchors,
+        // and Extra Anchor Points used by the normal Shape Editor.
+        auto triangles = applyPolygonGenerationSettings(
+            sourceGroup,
+            nullptr
+        );
+
+        if (triangles.empty()) continue;
+
+        auto objects = cocos2d::CCArray::create();
+        if (!objects) continue;
+
+        for (auto const& triangle : triangles) {
+            auto const& p1 = triangle.points[0];
+            auto const& p2 = triangle.points[1];
+            auto const& p3 = triangle.points[2];
+
+            double ix = (p1.x - p3.x) / OBJECT_SCALE;
+            double iy = (p1.y - p3.y) / OBJECT_SCALE;
+            double jx = (p2.x - p1.x) / OBJECT_SCALE;
+            double jy = (p2.y - p1.y) / OBJECT_SCALE;
+
+            double scaleX = std::sqrt(ix * ix + iy * iy);
+            double scaleY = std::sqrt(jx * jx + jy * jy);
+
+            if (scaleX < 0.001 || scaleY < 0.001) continue;
+
+            double rotationY = std::atan2(-iy, ix);
+            double rotationX = std::atan2(jx, jy);
+
+            cocos2d::CCPoint position(
+                static_cast<float>((p2.x + p3.x) * 0.5),
+                static_cast<float>((p2.y + p3.y) * 0.5)
+            );
+
+            auto object = editor->createObject(693, position, false);
+            if (!object) continue;
+
+            object->setRotationX(
+                static_cast<float>(rotationX * 180.0 / PI)
+            );
+            object->setRotationY(
+                static_cast<float>(rotationY * 180.0 / PI)
+            );
+            object->updateCustomScaleX(static_cast<float>(scaleX));
+            object->updateCustomScaleY(static_cast<float>(scaleY));
+
+            if (object->m_baseColor) {
+                object->m_baseColor->m_colorID = colorID;
+                object->m_updateParents = true;
+            }
+
+            if (object->m_detailColor) {
+                object->m_detailColor->m_colorID = colorID;
+                object->m_updateParents = true;
+            }
+
+            objects->addObject(object);
+            allObjects->addObject(object);
+
+            if (editor->m_undoObjects) {
+                editor->m_undoObjects->removeLastObject();
+            }
+        }
+
+        if (objects->count() == 0) continue;
+
+        // Group only this glyph's objects, so HELLO becomes five groups.
+        if (ui) {
+            ui->deselectAll();
+            ui->selectObjects(objects, false);
+            ui->onGroupSticky(nullptr);
+            ui->deselectAll();
+        }
+
+        generatedAny = true;
+    }
+
+    // One undo step removes the complete text, while the link groups
+    // remain independent for every individual letter.
+    if (generatedAny && editor->m_undoObjects) {
+        editor->m_undoObjects->addObject(
+            UndoObject::createWithArray(
+                allObjects,
+                UndoCommand::Paste
+            )
+        );
+    }
+
+    return generatedAny;
+}
