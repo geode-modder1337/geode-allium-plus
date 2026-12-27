@@ -1,3 +1,4 @@
+
 #include "TextStudioShape.hpp"
 #include "TextStudioCore.hpp"
 #include "ShapeEditorCore.hpp"
@@ -806,8 +807,6 @@ bool textStudioDrawFontPreview(
         return false;
     }
 
-    // Reuse the editor's TTF parser and glyph builder without
-    // changing an already-open text blueprint.
     auto savedGlyphs = g_glyphs;
     bool built = buildGlyphShapes(font, text, {0.0, 0.0});
     auto previewGlyphs = g_glyphs;
@@ -856,6 +855,9 @@ bool textStudioDrawFontPreview(
         );
     };
 
+    // ВАЖНО:
+    // Рисуем только заливку треугольников.
+    // Отдельные drawSegment для контуров здесь намеренно отсутствуют.
     for (auto const& glyph : previewGlyphs) {
         auto triangles = triangulateGlyph(glyph);
 
@@ -869,23 +871,10 @@ bool textStudioDrawFontPreview(
             node->drawPolygon(
                 points,
                 3,
-                ccc4f(0.25f, 0.72f, 1.f, 0.72f),
+                ccc4f(0.25f, 0.72f, 1.f, 0.85f),
                 0.f,
-                ccc4f(0.25f, 0.72f, 1.f, 0.f)
+                ccc4f(0.f, 0.f, 0.f, 0.f)
             );
-        }
-
-        for (auto const& contour : glyph.contours) {
-            auto outline = sampleContour(contour);
-
-            for (std::size_t i = 0; i < outline.size(); ++i) {
-                node->drawSegment(
-                    mapPoint(outline[i]),
-                    mapPoint(outline[(i + 1) % outline.size()]),
-                    0.8f,
-                    ccc4f(0.75f, 0.92f, 1.f, 1.f)
-                );
-            }
         }
     }
 
