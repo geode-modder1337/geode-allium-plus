@@ -6,12 +6,14 @@
 #include "TextStudioOutlineAdapter.hpp"
 
 #include <Geode/utils/async.hpp>
+#include <Geode/utils/file.hpp>
 #include <Geode/ui/TextInput.hpp>
 
 #include <functional>
 #include <optional>
 #include <string>
 #include <vector>
+#include <utility>
 
 using namespace geode::prelude;
 
@@ -20,7 +22,12 @@ protected:
     cocos2d::CCLabelBMFont* m_fontLabel = nullptr;
     cocos2d::CCLabelBMFont* m_status = nullptr;
     geode::TextInput* m_textInput = nullptr;
-    cocos2d::CCDrawNode* m_fontPreview = nullptr;
+
+    // Фон области предпросмотра.
+    cocos2d::CCDrawNode* m_fontPreviewBackground = nullptr;
+
+    // Обычный растровый текст, созданный выбранным TTF.
+    cocos2d::CCLabelTTF* m_fontPreview = nullptr;
 
     void addButton(
         const char* text,
@@ -156,13 +163,21 @@ protected:
     }
 
     void updateFontPreview() {
-        if (!m_fontPreview) {
+        // Удаляем предыдущую растровую надпись.
+        if (m_fontPreview) {
+            m_fontPreview->removeFromParentAndCleanup(true);
+            m_fontPreview = nullptr;
+        }
+
+        if (!m_fontPreviewBackground) {
             return;
         }
 
-        m_fontPreview->clear();
+        // Рисуем только фон области предпросмотра.
+        // Здесь больше нет построения полигонов или треугольников.
+        m_fontPreviewBackground->clear();
 
-        auto size = m_fontPreview->getContentSize();
+        auto size = m_fontPreviewBackground->getContentSize();
 
         cocos2d::CCPoint corners[4] = {
             {-size.width * 0.5f, -size.height * 0.5f},
@@ -171,7 +186,7 @@ protected:
             {-size.width * 0.5f,  size.height * 0.5f}
         };
 
-        m_fontPreview->drawPolygon(
+        m_fontPreviewBackground->drawPolygon(
             corners,
             4,
             ccc4f(0.025f, 0.045f, 0.075f, 0.92f),
@@ -179,16 +194,110 @@ protected:
             ccc4f(0.18f, 0.42f, 0.62f, 0.9f)
         );
 
+        // Получаем текст.
         std::string text = m_textInput
             ? m_textInput->getString()
             : std::string{};
 
-        textStudioDrawCleanFontPreview(
-            m_fontPreview,
-            text,
-            size.width,
-            size.height
+        if (text.empty()) {
+            return;
+        }
+
+        // Получаем выбранный шрифт.
+        auto paths = text_studio::getFontPaths();
+        int selected = text_studio::getSelectedFont();
+
+        if (
+            paths.empty() ||
+            selected < 0 ||
+            selected >= static_cast<int>(paths.size())
+        ) {
+            return;
+        }
+
+        std::string const& fontPath = paths[selected];
+
+        // Проверяем, что файл существует, читается
+        // и хотя бы имеет корректную сигнатуру шрифта.
+        auto fontDataResult = utils::file::readBinary(
+            asp::fs::Path{fontPath}
         );
+
+        if (!fontDataResult) {
+            return;
+        }
+
+        auto fontData = std::move(fontDataResult).unwrap();
+
+        if (fontData.size() < 12) {
+            return;
+        }
+
+        auto const* bytes =
+            reinterpret_cast<unsigned char const*>(fontData.data());
+
+        bool validSignature =
+            (
+                bytes[0] == 0x00 &&
+                bytes[1] == 0x01 &&
+                bytes[2] == 0x00 &&
+                bytes[3] == 0x00
+            ) ||
+            (
+                bytes[0] == 'O' &&
+                bytes[1] == 'T' &&
+                bytes[2] == 'T' &&
+                bytes[3] == 'O'
+            ) ||
+            (
+                bytes[0] == 't' &&
+                bytes[1] == 'r' &&
+                bytes[2] == 'u' &&
+                bytes[3] == 'e'
+            ) ||
+            (
+                bytes[0] == 't' &&
+                bytes[1] == 'y' &&
+                bytes[2] == 'p' &&
+                bytes[3] == '1'
+            );
+
+        if (!validSignature) {
+            return;
+        }
+
+        // ВАЖНО:
+        // CCLabelTTF самостоятельно растеризует текст
+        // выбранным TTF-файлом.
+        //
+        // Мы НЕ вызываем:
+        // - TTFFontParser::parse_data()
+        // - buildGlyphShapes()
+        // - triangulateGlyph()
+        // - textStudioDrawFontPreview()
+        //
+        // Поэтому мини-предпросмотр больше не зависит
+        // от геометрического генератора Text Studio.
+
+        auto label = cocos2d::CCLabelTTF::create(
+            text.c_str(),
+            fontPath.c_str(),
+            25.f,
+            cocos2d::CCSizeMake(280.f, 40.f),
+            kCCTextAlignmentCenter,
+            kCCVerticalTextAlignmentCenter
+        );
+
+        if (!label) {
+            return;
+        }
+
+        label->setAnchorPoint({0.5f, 0.5f});
+        label->setPosition({170.f, 112.f});
+        label->setFontFillColor(ccc3(115, 195, 255));
+
+        m_mainLayer->addChild(label);
+        m_fontPreview = label;
     }
 
     void removeSelectedFont() {
@@ -310,12 +419,13 @@ protected:
 
         m_textInput->setString(savedText);
 
-        m_fontPreview = cocos2d::CCDrawNode::create();
+        // Создаём отдельный узел фона предпросмотра.
+        m_fontPreviewBackground = cocos2d::CCDrawNode::create();
 
-        if (m_fontPreview) {
-            m_fontPreview->setContentSize({300.f, 48.f});
-            m_fontPreview->setPosition({170.f, 112.f});
-            m_mainLayer->addChild(m_fontPreview);
+        if (m_fontPreviewBackground) {
+            m_fontPreviewBackground->setContentSize({300.f, 48.f});
+            m_fontPreviewBackground->setPosition({170.f, 112.f});
+            m_mainLayer->addChild(m_fontPreviewBackground);
         }
 
         addButton("PREV", 48.f, 75.f, [this]() {
