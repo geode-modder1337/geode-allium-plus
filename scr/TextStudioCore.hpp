@@ -12,5 +12,5 @@ namespace text_studio {
     void setSelectedFont(int index);
 
     bool importFont(asp::fs::Path const& source);
-    void removeFont(int index);
+    bool removeFont(int index);
 }
