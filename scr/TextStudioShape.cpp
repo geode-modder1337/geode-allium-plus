@@ -1,6 +1,6 @@
-
 #include "TextStudioShape.hpp"
 #include "TextStudioCore.hpp"
+#include "ShapeEditorCore.hpp"
 
 #define TTF_FONT_PARSER_IMPLEMENTATION
 #include "third_party/ttfParser.h"
@@ -42,6 +42,7 @@ namespace {
     std::array<TextStudioPoint, 8> g_box = {};
     int g_selectedCorner = -1;
     TextStudioPoint g_lastEditPoint {};
+    TextStudioPoint g_translation {};
 
     TextStudioPoint midpoint(TextStudioPoint const& a, TextStudioPoint const& b) {
         return {(a.x + b.x) * 0.5, (a.y + b.y) * 0.5};
@@ -110,7 +111,6 @@ namespace {
         return area * 0.5;
     }
 
-    // Text contour simplification.
     constexpr double TEXT_SIMPLIFY_TOLERANCE = 0.30;
 
     double pointSegmentDistanceSquared(
@@ -660,6 +660,7 @@ namespace {
         }};
 
         g_selectedCorner = -1;
+        g_translation = {};
     }
 
     TextStudioPoint transformPoint(TextStudioPoint const& point) {
@@ -700,6 +701,8 @@ namespace {
             result.y += (g_box[i + 4].y - originalMidpoints[i].y) * weights[i];
         }
 
+        result.x += g_translation.x;
+        result.y += g_translation.y;
         return result;
     }
 
@@ -714,10 +717,14 @@ namespace {
         }
     }
 
+    TextStudioPoint translatedBoxPoint(TextStudioPoint const& point) {
+        return {point.x + g_translation.x, point.y + g_translation.y};
+    }
+
     TextStudioPoint getBoxCenter() {
         return {
-            (g_box[0].x + g_box[1].x + g_box[2].x + g_box[3].x) * 0.25,
-            (g_box[0].y + g_box[1].y + g_box[2].y + g_box[3].y) * 0.25
+            (g_box[0].x + g_box[1].x + g_box[2].x + g_box[3].x) * 0.25 + g_translation.x,
+            (g_box[0].y + g_box[1].y + g_box[2].y + g_box[3].y) * 0.25 + g_translation.y
         };
     }
 
@@ -733,14 +740,15 @@ namespace {
         for (int i = 0; i < 8; ++i) {
             drawLine(
                 node,
-                g_box[order[i]],
-                g_box[order[(i + 1) % 8]],
+                translatedBoxPoint(g_box[order[i]]),
+                translatedBoxPoint(g_box[order[(i + 1) % 8]]),
                 frameColor,
                 2.4f
             );
         }
 
-        for (auto const& handle : g_box) {
+        for (auto const& rawHandle : g_box) {
+            auto handle = translatedBoxPoint(rawHandle);
             node->drawDot(ccp(handle.x, handle.y), 11.f, handleOuter);
             node->drawDot(ccp(handle.x, handle.y), 6.5f, handleInner);
         }
@@ -754,6 +762,134 @@ namespace {
 
 bool textStudioIsActive() {
     return g_active;
+}
+
+bool textStudioDrawFontPreview(
+    CCDrawNode* node,
+    std::string const& text,
+    float width,
+    float height
+) {
+    if (!node) return false;
+
+    auto paths = text_studio::getFontPaths();
+    int selected = text_studio::getSelectedFont();
+
+    if (
+        text.empty() ||
+        paths.empty() ||
+        selected < 0 ||
+        selected >= static_cast<int>(paths.size()) ||
+        width <= 12.f ||
+        height <= 12.f
+    ) {
+        return false;
+    }
+
+    auto bytesResult = utils::file::readBinary(
+        asp::fs::Path{paths[selected]}
+    );
+
+    if (!bytesResult) return false;
+
+    auto bytes = std::move(bytesResult).unwrap();
+    if (bytes.empty()) return false;
+
+    TTFFontParser::FontData font;
+
+    if (
+        TTFFontParser::parse_data(
+            reinterpret_cast<char const*>(bytes.data()),
+            &font
+        ) != 0
+    ) {
+        return false;
+    }
+
+    // Reuse the editor's TTF parser and glyph builder without
+    // changing an already-open text blueprint.
+    auto savedGlyphs = g_glyphs;
+    bool built = buildGlyphShapes(font, text, {0.0, 0.0});
+    auto previewGlyphs = g_glyphs;
+    g_glyphs = std::move(savedGlyphs);
+
+    if (!built || previewGlyphs.empty()) return false;
+
+    double minX = std::numeric_limits<double>::max();
+    double minY = std::numeric_limits<double>::max();
+    double maxX = std::numeric_limits<double>::lowest();
+    double maxY = std::numeric_limits<double>::lowest();
+
+    for (auto const& glyph : previewGlyphs) {
+        for (auto const& contour : glyph.contours) {
+            for (auto const& point : sampleContour(contour)) {
+                minX = std::min(minX, point.x);
+                minY = std::min(minY, point.y);
+                maxX = std::max(maxX, point.x);
+                maxY = std::max(maxY, point.y);
+            }
+        }
+    }
+
+    if (
+        minX == std::numeric_limits<double>::max() ||
+        maxX - minX < 0.001 ||
+        maxY - minY < 0.001
+    ) {
+        return false;
+    }
+
+    double scale = std::min(
+        (width - 24.f) / (maxX - minX),
+        (height - 14.f) / (maxY - minY)
+    );
+
+    if (!std::isfinite(scale) || scale <= 0.0) return false;
+
+    double centerX = (minX + maxX) * 0.5;
+    double centerY = (minY + maxY) * 0.5;
+
+    auto mapPoint = [&](TextStudioPoint const& point) {
+        return ccp(
+            static_cast<float>((point.x - centerX) * scale),
+            static_cast<float>((point.y - centerY) * scale)
+        );
+    };
+
+    for (auto const& glyph : previewGlyphs) {
+        auto triangles = triangulateGlyph(glyph);
+
+        for (auto const& triangle : triangles) {
+            CCPoint points[3] = {
+                mapPoint(triangle.points[0]),
+                mapPoint(triangle.points[1]),
+                mapPoint(triangle.points[2])
+            };
+
+            node->drawPolygon(
+                points,
+                3,
+                ccc4f(0.25f, 0.72f, 1.f, 0.72f),
+                0.f,
+                ccc4f(0.25f, 0.72f, 1.f, 0.f)
+            );
+        }
+
+        for (auto const& contour : glyph.contours) {
+            auto outline = sampleContour(contour);
+
+            for (std::size_t i = 0; i < outline.size(); ++i) {
+                node->drawSegment(
+                    mapPoint(outline[i]),
+                    mapPoint(outline[(i + 1) % outline.size()]),
+                    0.8f,
+                    ccc4f(0.75f, 0.92f, 1.f, 1.f)
+                );
+            }
+        }
+    }
+
+    return true;
 }
 
 void textStudioUpdatePreview() {
@@ -865,88 +1001,31 @@ bool textStudioCreatePreview() {
 void textStudioApply() {
     if (!g_active) return;
 
-    auto editor = LevelEditorLayer::get();
-    if (!editor || !editor->m_objectLayer) return;
-
-    auto objects = CCArray::create();
-    if (!objects) return;
-
-    int colorID = 0;
-    auto ui = EditorUI::get();
-
-    if (ui && ui->m_selectedObject && ui->m_selectedObject->m_baseColor) {
-        colorID = ui->m_selectedObject->m_baseColor->m_colorID;
-    }
+    std::vector<std::vector<ShapeTriangle>> glyphGroups;
+    glyphGroups.reserve(g_glyphs.size());
 
     for (auto const& glyph : g_glyphs) {
-        auto triangles = triangulateGlyph(glyph);
+        auto textTriangles = triangulateGlyph(glyph);
+        if (textTriangles.empty()) continue;
 
-        for (auto const& triangle : triangles) {
-            auto const& p1 = triangle.points[0];
-            auto const& p2 = triangle.points[1];
-            auto const& p3 = triangle.points[2];
+        std::vector<ShapeTriangle> group;
+        group.reserve(textTriangles.size());
 
-            double ix = (p1.x - p3.x) / 30.0;
-            double iy = (p1.y - p3.y) / 30.0;
+        for (auto const& triangle : textTriangles) {
+            group.push_back(ShapeTriangle{{
+                ShapePoint{triangle.points[0].x, triangle.points[0].y},
+                ShapePoint{triangle.points[1].x, triangle.points[1].y},
+                ShapePoint{triangle.points[2].x, triangle.points[2].y}
+            }});
+        }
 
-            double jx = (p2.x - p1.x) / 30.0;
-            double jy = (p2.y - p1.y) / 30.0;
-
-            double sx = std::sqrt(ix * ix + iy * iy);
-            double sy = std::sqrt(jx * jx + jy * jy);
-
-            if (sx < 0.001 || sy < 0.001) continue;
-
-            auto position = ccp(
-                static_cast<float>((p2.x + p3.x) * 0.5),
-                static_cast<float>((p2.y + p3.y) * 0.5)
-            );
-
-            auto object = editor->createObject(693, position, false);
-            if (!object) continue;
-
-            object->setRotationX(
-                static_cast<float>(std::atan2(jx, jy) * 180.0 / PI)
-            );
-
-            object->setRotationY(
-                static_cast<float>(std::atan2(-iy, ix) * 180.0 / PI)
-            );
-
-            object->updateCustomScaleX(static_cast<float>(sx));
-            object->updateCustomScaleY(static_cast<float>(sy));
-
-            if (object->m_baseColor) {
-                object->m_baseColor->m_colorID = colorID;
-                object->m_updateParents = true;
-            }
-
-            if (object->m_detailColor) {
-                object->m_detailColor->m_colorID = colorID;
-                object->m_updateParents = true;
-            }
-
-            objects->addObject(object);
-
-            if (editor->m_undoObjects) {
-                editor->m_undoObjects->removeLastObject();
-            }
+        if (!group.empty()) {
+            glyphGroups.push_back(std::move(group));
         }
     }
 
-    if (objects->count() > 0) {
-        if (ui) {
-            ui->deselectAll();
-            ui->selectObjects(objects, false);
-            ui->onGroupSticky(nullptr);
-            ui->deselectAll();
-        }
-
-        if (editor->m_undoObjects) {
-            editor->m_undoObjects->addObject(
-                UndoObject::createWithArray(objects, UndoCommand::Paste)
-            );
-        }
+    if (!glyphGroups.empty()) {
+        shapeEditorGenerateTriangleGroups(glyphGroups);
     }
 
     textStudioCancel();
@@ -955,6 +1034,7 @@ void textStudioApply() {
 void textStudioCancel() {
     g_active = false;
     g_selectedCorner = -1;
+    g_translation = {};
     g_glyphs.clear();
     g_baseGlyphs.clear();
 
@@ -980,7 +1060,7 @@ bool textStudioBeginEdit(TextStudioPoint point) {
     int bestHandle = -1;
 
     for (int i = 0; i < 8; ++i) {
-        double d = distanceSquared(point, g_box[i]);
+        double d = distanceSquared(point, translatedBoxPoint(g_box[i]));
 
         if (d < best) {
             best = d;
@@ -1004,15 +1084,16 @@ void textStudioMoveEdit(TextStudioPoint point) {
         double dx = point.x - g_lastEditPoint.x;
         double dy = point.y - g_lastEditPoint.y;
 
-        for (auto& handle : g_box) {
-            handle.x += dx;
-            handle.y += dy;
-        }
+        g_translation.x += dx;
+        g_translation.y += dy;
 
         g_lastEditPoint = point;
     }
     else {
-        g_box[static_cast<std::size_t>(g_selectedCorner)] = point;
+        g_box[static_cast<std::size_t>(g_selectedCorner)] = {
+            point.x - g_translation.x,
+            point.y - g_translation.y
+        };
     }
 
     rebuildTransformedGlyphs();
