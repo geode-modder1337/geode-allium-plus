@@ -2,8 +2,6 @@
 
 #include "TextStudioCore.hpp"
 #include "TextStudioShape.hpp"
-#include "TextStudioBrushPopup.hpp"
-#include "TextStudioBrushGenerator.hpp"
 #include "TextStudioOutlineAdapter.hpp"
 
 #include <Geode/utils/async.hpp>
@@ -21,6 +19,7 @@ protected:
     cocos2d::CCLabelBMFont* m_fontLabel = nullptr;
     cocos2d::CCLabelBMFont* m_status = nullptr;
     geode::TextInput* m_textInput = nullptr;
+    cocos2d::CCDrawNode* m_fontPreview = nullptr;
 
     void addButton(
         const char* text,
@@ -91,6 +90,8 @@ protected:
                 ? "IMPORT A FONT TO BEGIN"
                 : "FONT READY"
         );
+
+        updateFontPreview();
     }
 
     void saveText() {
@@ -100,35 +101,6 @@ protected:
             "text-studio-text",
             m_textInput->getString()
         );
-    }
-
-    bool hasUsableBrushSet() {
-        auto names =
-            Mod::get()->getSavedValue<std::vector<std::string>>(
-                "brush-set-names",
-                {}
-            );
-
-        for (int index : g_textStudioBrushSelectedSets) {
-            if (
-                index < 0 ||
-                index >= static_cast<int>(names.size())
-            ) {
-                continue;
-            }
-
-            auto objects =
-                Mod::get()->getSavedValue<std::vector<std::string>>(
-                    fmt::format("brush-set-data-{}", index),
-                    {}
-                );
-
-            if (!objects.empty()) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     void openFontPicker() {
@@ -150,7 +122,7 @@ protected:
             [](geode::Result<std::optional<asp::fs::Path>> result) {
                 if (!result) {
                     FLAlertLayer::create(
-                        "Text Studio",
+                        "Text Editor",
                         "Could not open the font picker.",
                         "OK"
                     )->show();
@@ -165,7 +137,7 @@ protected:
                     !text_studio::importFont(*selected)
                 ) {
                     FLAlertLayer::create(
-                        "Text Studio",
+                        "Text Editor",
                         "Could not import this font. Make sure it is a valid TTF file.",
                         "OK"
                     )->show();
@@ -178,41 +150,46 @@ protected:
         );
     }
 
-    void openBrushSettings() {
-        saveText();
+    void updateFontPreview() {
+        if (!m_fontPreview) return;
 
-        auto popup = TextStudioBrushPopup::create();
+        m_fontPreview->clear();
 
-        if (popup) {
-            popup->show();
-        }
+        auto size = m_fontPreview->getContentSize();
+
+        cocos2d::CCPoint corners[4] = {
+            {-size.width * 0.5f, -size.height * 0.5f},
+            { size.width * 0.5f, -size.height * 0.5f},
+            { size.width * 0.5f,  size.height * 0.5f},
+            {-size.width * 0.5f,  size.height * 0.5f}
+        };
+
+        m_fontPreview->drawPolygon(
+            corners,
+            4,
+            ccc4f(0.025f, 0.045f, 0.075f, 0.92f),
+            1.f,
+            ccc4f(0.18f, 0.42f, 0.62f, 0.9f)
+        );
+
+        std::string text = m_textInput
+            ? m_textInput->getString()
+            : std::string{};
+
+        textStudioDrawFontPreview(
+            m_fontPreview,
+            text,
+            size.width,
+            size.height
+        );
     }
 
     void onPreviewOrApply() {
         saveText();
 
         if (textStudioIsActive()) {
-            // Сохраняем контуры до генерации:
-            // textStudioApply и Brush Generator очищают Text Studio.
             textStudioPrepareOutline();
-
-            if (hasUsableBrushSet()) {
-                if (!textStudioBrushGenerate()) {
-                    FLAlertLayer::create(
-                        "TEXT STUDIO",
-                        "Could not generate the selected Brush Sets.",
-                        "OK"
-                    )->show();
-
-                    return;
-                }
-            }
-            else {
-                textStudioApply();
-            }
-
-            // Обводка создаётся после заливки и получает
-            // собственную независимую Link-группу.
+            textStudioApply();
             textStudioGeneratePreparedOutline();
 
             this->onClose(nullptr);
@@ -221,7 +198,7 @@ protected:
 
         if (!textStudioCreatePreview()) {
             FLAlertLayer::create(
-                "Text Studio",
+                "TEXT EDITOR",
                 "Could not create the text preview. Check that a font is imported and the text is not empty.",
                 "OK"
             )->show();
@@ -232,36 +209,12 @@ protected:
         this->onClose(nullptr);
     }
 
-    void onTriangles() {
-        saveText();
-
-        if (!textStudioIsActive()) {
-            if (!textStudioCreatePreview()) {
-                FLAlertLayer::create(
-                    "TEXT STUDIO",
-                    "Could not create the text. Check that a font is imported and the text is not empty.",
-                    "OK"
-                )->show();
-
-                return;
-            }
-        }
-
-        textStudioPrepareOutline();
-
-        textStudioApply();
-
-        textStudioGeneratePreparedOutline();
-
-        this->onClose(nullptr);
-    }
-
     bool init() {
         if (!Popup::init(340.f, 230.f)) {
             return false;
         }
 
-        setTitle("TEXT STUDIO");
+        setTitle("TEXT EDITOR");
 
         m_fontLabel = cocos2d::CCLabelBMFont::create(
             "FONT LIBRARY",
@@ -269,7 +222,7 @@ protected:
         );
 
         m_fontLabel->setScale(0.32f);
-        m_fontLabel->setPosition({170.f, 195.f});
+        m_fontLabel->setPosition({170.f, 197.f});
         m_mainLayer->addChild(m_fontLabel);
 
         m_textInput = geode::TextInput::create(
@@ -278,13 +231,14 @@ protected:
             "chatFont.fnt"
         );
 
-        m_textInput->setPosition({170.f, 145.f});
+        m_textInput->setPosition({170.f, 158.f});
         m_textInput->setScale(0.8f);
         m_textInput->setMaxCharCount(100);
 
         m_textInput->setCallback(
             [this](std::string const&) {
                 saveText();
+                updateFontPreview();
             }
         );
 
@@ -297,6 +251,14 @@ protected:
             );
 
         m_textInput->setString(savedText);
+
+        m_fontPreview = cocos2d::CCDrawNode::create();
+
+        if (m_fontPreview) {
+            m_fontPreview->setContentSize({300.f, 48.f});
+            m_fontPreview->setPosition({170.f, 112.f});
+            m_mainLayer->addChild(m_fontPreview);
+        }
 
         addButton("PREV", 65.f, 75.f, [this]() {
             auto paths = text_studio::getFontPaths();
@@ -335,26 +297,8 @@ protected:
         });
 
         addButton(
-            "SETS",
-            75.f,
-            39.f,
-            [this]() {
-                openBrushSettings();
-            }
-        );
-
-        addButton(
-            "TRIANGLES",
-            170.f,
-            39.f,
-            [this]() {
-                onTriangles();
-            }
-        );
-
-        addButton(
             textStudioIsActive() ? "APPLY" : "PREVIEW",
-            265.f,
+            170.f,
             39.f,
             [this]() {
                 onPreviewOrApply();
@@ -374,7 +318,7 @@ protected:
 
         if (textStudioIsActive()) {
             m_status->setString(
-                "DRAG POINTS TO DEFORM / APPLY WHEN READY"
+                "DRAG OUTER HANDLES TO DEFORM / CENTER TO MOVE"
             );
         }
 
