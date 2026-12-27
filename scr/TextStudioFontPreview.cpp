@@ -1,3 +1,4 @@
+
 #include "TextStudioShape.hpp"
 #include "TextStudioCore.hpp"
 
@@ -178,10 +179,10 @@ namespace {
             );
 
             if (curve.is_curve) {
-                // В TTF quadratic-сегменте:
-                // p0 = начало,
-                // p1 = управляющая точка,
-                // c  = конечная точка.
+                // Quadratic TTF segment:
+                // p0 = start,
+                // p1 = control point,
+                // c = end point.
                 PreviewPoint control = transformFontPoint(
                     curve.p1,
                     cursor,
@@ -435,14 +436,16 @@ namespace {
             }
         }
 
+        // Исправленный mapPoint: используем CCPoint напрямую,
+        // без макроса ccp и без некорректного cocos2d::ccp.
         auto mapPoint = [&](PreviewPoint const& point) {
-            return cocos2d::ccp(
+            return cocos2d::CCPoint{
                 static_cast<float>((point.x - centerX) * scale),
                 static_cast<float>((point.y - centerY) * scale)
-            );
+            };
         };
 
-        // Заливка через Earcut с учётом внутренних контуров-букв.
+        // Fill contours using Earcut, including inner holes.
         for (std::size_t outer = 0; outer < glyph.rings.size(); ++outer) {
             if (depths[outer] % 2 != 0) {
                 continue;
@@ -507,8 +510,7 @@ namespace {
             }
         }
 
-        // Чистая тонкая обводка. Здесь больше нет соединения
-        // управляющих точек с конечными точками кривых.
+        // Draw a thin, clean contour around each ring.
         for (auto const& ring : glyph.rings) {
             for (std::size_t i = 0; i < ring.size(); ++i) {
                 node->drawSegment(
