@@ -1,3 +1,4 @@
+
 #include "FillTool.hpp"
 
 #include <algorithm>
@@ -42,10 +43,8 @@ namespace {
 
     struct ObjectQuad {
         std::array<Vec2, 4> corners;
-
         Vec2 min;
         Vec2 max;
-
         ObjectShape shape = ObjectShape::Quad;
     };
 
@@ -66,7 +65,6 @@ namespace {
     struct FillOutcome {
         FillStatus status = FillStatus::NoSeed;
         double cellSize = 1.0;
-
         std::vector<std::uint8_t> region;
         std::vector<int> cells;
     };
@@ -84,7 +82,6 @@ namespace {
             static_cast<std::uint32_t>(y);
     }
 
-
     void showFillError(char const* message) {
         FLAlertLayer::create(
             "FILL TOOL",
@@ -93,19 +90,11 @@ namespace {
         )->show();
     }
 
-
-    double cross(
-        Vec2 const& a,
-        Vec2 const& b
-    ) {
+    double cross(Vec2 const& a, Vec2 const& b) {
         return a.x * b.y - a.y * b.x;
     }
 
-
-    Vec2 subtract(
-        Vec2 const& a,
-        Vec2 const& b
-    ) {
+    Vec2 subtract(Vec2 const& a, Vec2 const& b) {
         return {
             a.x - b.x,
             a.y - b.y
@@ -212,7 +201,6 @@ namespace {
         return true;
     }
 
-
     bool pointInObjectShape(
         Vec2 const& point,
         ObjectQuad const& quad
@@ -280,7 +268,6 @@ namespace {
         return true;
     }
 
-
     std::vector<ObjectQuad> collectObjects(
         LevelEditorLayer* editor,
         Vec2 const& point
@@ -320,9 +307,6 @@ namespace {
             )) {
                 continue;
             }
-
-            // Не обрабатываем объекты,
-            // которые заведомо далеко от области поиска.
 
             if (
                 quad.max.x < point.x - maximumHalf ||
@@ -415,7 +399,7 @@ namespace {
                         left + (x + 0.5) * cellSize;
 
                     if (pointInObjectShape(
-                        { worldX, worldY },
+                        {worldX, worldY},
                         quad
                     )) {
                         blocked[row + x] = 1;
@@ -469,7 +453,6 @@ namespace {
 
         mask.swap(expanded);
     }
-
 
     int findOpenSeed(
         std::vector<std::uint8_t> const& barrier,
@@ -619,9 +602,6 @@ namespace {
                 int x = current % GRID_SIZE;
                 int y = current / GRID_SIZE;
 
-                // Если область дошла до края сетки,
-                // значит граница не закрыта.
-
                 if (
                     x == 0 ||
                     y == 0 ||
@@ -708,7 +688,6 @@ namespace {
         return area * 0.5;
     }
 
-
     std::vector<ShapePoint> removeCollinearPoints(
         std::vector<ShapePoint> points
     ) {
@@ -766,8 +745,47 @@ namespace {
         return points;
     }
 
+    bool pointInsideContour(
+        ShapePoint const& point,
+        std::vector<ShapePoint> const& contour
+    ) {
+        bool inside = false;
 
-    std::vector<ShapePoint> traceLargestBoundary(
+        if (contour.size() < 3) {
+            return false;
+        }
+
+        for (
+            std::size_t i = 0, j = contour.size() - 1;
+            i < contour.size();
+            j = i++
+        ) {
+            auto const& a = contour[i];
+            auto const& b = contour[j];
+
+            bool crosses =
+                ((a.y > point.y) != (b.y > point.y)) &&
+                (
+                    point.x <
+                    (b.x - a.x) * (point.y - a.y) /
+                    ((b.y - a.y) == 0.0 ? 1e-15 : (b.y - a.y)) +
+                    a.x
+                );
+
+            if (crosses) {
+                inside = !inside;
+            }
+        }
+
+        return inside;
+    }
+
+    struct TracedRegion {
+        std::vector<ShapePoint> polygon;
+        bool hasHoles = false;
+    };
+
+    TracedRegion traceRegionWithHoles(
         FillOutcome const& outcome,
         Vec2 const& point
     ) {
@@ -794,44 +812,27 @@ namespace {
         };
 
         auto addEdge = [&](int ax, int ay, int bx, int by) {
-            edges.push_back({
-                ax, ay, bx, by
-            });
+            edges.push_back({ax, ay, bx, by});
         };
-
-        // Строим контур именно по маске найденной области.
-        // Не пытаемся угадывать его по прямоугольникам объектов.
 
         for (int index : cells) {
             int x = index % GRID_SIZE;
             int y = index / GRID_SIZE;
 
             if (!isInside(x, y - 1)) {
-                addEdge(
-                    x, y,
-                    x + 1, y
-                );
+                addEdge(x, y, x + 1, y);
             }
 
             if (!isInside(x + 1, y)) {
-                addEdge(
-                    x + 1, y,
-                    x + 1, y + 1
-                );
+                addEdge(x + 1, y, x + 1, y + 1);
             }
 
             if (!isInside(x, y + 1)) {
-                addEdge(
-                    x + 1, y + 1,
-                    x, y + 1
-                );
+                addEdge(x + 1, y + 1, x, y + 1);
             }
 
             if (!isInside(x - 1, y)) {
-                addEdge(
-                    x, y + 1,
-                    x, y
-                );
+                addEdge(x, y + 1, x, y);
             }
         }
 
@@ -852,20 +853,15 @@ namespace {
             ++i
         ) {
             outgoing[
-                vertexKey(
-                    edges[i].ax,
-                    edges[i].ay
-                )
+                vertexKey(edges[i].ax, edges[i].ay)
             ].push_back(i);
         }
 
-        std::vector<bool> used(
-            edges.size(),
-            false
-        );
+        std::vector<bool> used(edges.size(), false);
+        std::vector<std::vector<ShapePoint>> loops;
 
-        std::vector<ShapePoint> largestLoop;
-        double largestArea = 0.0;
+        // Теперь сохраняем ВСЕ замкнутые контуры,
+        // а не только самый большой внешний контур.
 
         for (
             std::size_t first = 0;
@@ -882,7 +878,6 @@ namespace {
             int startY = edges[first].ay;
 
             std::size_t currentEdge = first;
-
             bool closed = false;
 
             for (
@@ -895,7 +890,6 @@ namespace {
                 }
 
                 auto const& edge = edges[currentEdge];
-
                 used[currentEdge] = true;
 
                 loop.push_back({
@@ -906,10 +900,7 @@ namespace {
                 int endX = edge.bx;
                 int endY = edge.by;
 
-                if (
-                    endX == startX &&
-                    endY == startY
-                ) {
+                if (endX == startX && endY == startY) {
                     closed = true;
                     break;
                 }
@@ -937,22 +928,15 @@ namespace {
 
                     auto const& next = edges[candidate];
 
-                    int outgoingX =
-                        next.bx - next.ax;
-
-                    int outgoingY =
-                        next.by - next.ay;
+                    int outgoingX = next.bx - next.ax;
+                    int outgoingY = next.by - next.ay;
 
                     double turn = std::atan2(
                         incomingX * outgoingY -
-                        incomingY * outgoingX,
-
+                            incomingY * outgoingX,
                         incomingX * outgoingX +
-                        incomingY * outgoingY
+                            incomingY * outgoingY
                     );
-
-                    // Предпочитаем правый поворот.
-                    // Это помогает обходить углы маски.
 
                     if (turn > bestTurn) {
                         bestTurn = turn;
@@ -971,51 +955,134 @@ namespace {
                 continue;
             }
 
-            loop = removeCollinearPoints(
-                std::move(loop)
-            );
+            loop = removeCollinearPoints(std::move(loop));
 
-            if (loop.size() < 3) {
-                continue;
-            }
-
-            double area = std::abs(
-                polygonArea(loop)
-            );
-
-            if (area > largestArea) {
-                largestArea = area;
-                largestLoop = std::move(loop);
+            if (loop.size() >= 3) {
+                loops.push_back(std::move(loop));
             }
         }
 
-        if (largestLoop.size() < 3) {
+        if (loops.empty()) {
             return {};
         }
 
-        // Перевод координат сетки обратно
-        // в координаты objectLayer.
+        // Самый большой контур — внешняя граница.
+        std::size_t outerIndex = 0;
+        double largestArea = 0.0;
+
+        for (std::size_t i = 0; i < loops.size(); ++i) {
+            double area = std::abs(polygonArea(loops[i]));
+
+            if (area > largestArea) {
+                largestArea = area;
+                outerIndex = i;
+            }
+        }
+
+        if (largestArea <= 0.0) {
+            return {};
+        }
+
+        // Переводим координаты сетки в координаты objectLayer.
 
         double half =
-            GRID_SIZE *
-            outcome.cellSize *
-            0.5;
+            GRID_SIZE * outcome.cellSize * 0.5;
 
         double left = point.x - half;
         double top = point.y + half;
 
-        for (auto& vertex : largestLoop) {
-            double pixelX = vertex.x;
-            double pixelY = vertex.y;
+        auto convertToWorld = [&](std::vector<ShapePoint>& contour) {
+            for (auto& vertex : contour) {
+                double pixelX = vertex.x;
+                double pixelY = vertex.y;
 
-            vertex.x =
-                left + pixelX * outcome.cellSize;
+                vertex.x = left + pixelX * outcome.cellSize;
+                vertex.y = top - pixelY * outcome.cellSize;
+            }
+        };
 
-            vertex.y =
-                top - pixelY * outcome.cellSize;
+        for (auto& loop : loops) {
+            convertToWorld(loop);
         }
 
-        return largestLoop;
+        auto outer = std::move(loops[outerIndex]);
+
+        if (outer.size() < 3) {
+            return {};
+        }
+
+        TracedRegion result;
+        result.polygon = outer;
+
+        // ВАЖНО:
+        // Shape Editor использует even-odd triangulation.
+        // Поэтому внутренние контуры соединяются с внешним
+        // двойным мостом: путь проходит по мосту туда и обратно.
+        // Сам мост взаимно компенсируется, а внутренний контур
+        // остаётся отверстием и не заполняется треугольниками.
+
+        ShapePoint bridgeAnchor = outer.back();
+
+        for (std::size_t i = 0; i < loops.size(); ++i) {
+            if (i == outerIndex || loops[i].size() < 3) {
+                continue;
+            }
+
+            auto& hole = loops[i];
+
+            // Учитываем только контуры, расположенные внутри внешнего.
+            if (!pointInsideContour(hole.front(), outer)) {
+                continue;
+            }
+
+            // Выбираем ближайшую вершину внутреннего контура
+            // для более короткого соединительного моста.
+
+            std::size_t holeAnchorIndex = 0;
+            double nearestDistance =
+                std::numeric_limits<double>::max();
+
+            for (std::size_t h = 0; h < hole.size(); ++h) {
+                double distance =
+                    shape_editor::distanceSquared(
+                        bridgeAnchor,
+                        hole[h]
+                    );
+
+                if (distance < nearestDistance) {
+                    nearestDistance = distance;
+                    holeAnchorIndex = h;
+                }
+            }
+
+            result.polygon.push_back(
+                hole[holeAnchorIndex]
+            );
+
+            // Обходим весь внутренний контур.
+            for (
+                std::size_t step = 1;
+                step < hole.size();
+                ++step
+            ) {
+                std::size_t index =
+                    (holeAnchorIndex + step) % hole.size();
+
+                result.polygon.push_back(hole[index]);
+            }
+
+            // Замыкаем внутренний контур и возвращаемся
+            // по тому же мосту к внешнему контуру.
+
+            result.polygon.push_back(
+                hole[holeAnchorIndex]
+            );
+
+            result.polygon.push_back(bridgeAnchor);
+            result.hasHoles = true;
+        }
+
+        return result;
     }
 
 
@@ -1113,14 +1180,16 @@ namespace {
     ) {
         if (polygon.size() <= 3) return polygon;
 
-        // Разрезаем замкнутый контур на две открытые цепочки.
-        // Затем упрощаем обе алгоритмом Ramer-Douglas-Peucker.
         std::size_t first = 0;
         std::size_t opposite = 1;
         double farthestDistance = 0.0;
 
         for (std::size_t i = 1; i < polygon.size(); ++i) {
-            double distance = shape_editor::distanceSquared(polygon[first], polygon[i]);
+            double distance = shape_editor::distanceSquared(
+                polygon[first],
+                polygon[i]
+            );
+
             if (distance > farthestDistance) {
                 farthestDistance = distance;
                 opposite = i;
@@ -1132,7 +1201,11 @@ namespace {
         opposite = (first + 1) % polygon.size();
 
         for (std::size_t i = 0; i < polygon.size(); ++i) {
-            double distance = shape_editor::distanceSquared(polygon[first], polygon[i]);
+            double distance = shape_editor::distanceSquared(
+                polygon[first],
+                polygon[i]
+            );
+
             if (distance > farthestDistance) {
                 farthestDistance = distance;
                 opposite = i;
@@ -1140,12 +1213,14 @@ namespace {
         }
 
         std::vector<ShapePoint> firstArc;
+
         for (std::size_t i = first;; i = (i + 1) % polygon.size()) {
             firstArc.push_back(polygon[i]);
             if (i == opposite) break;
         }
 
         std::vector<ShapePoint> secondArc;
+
         for (std::size_t i = opposite;; i = (i + 1) % polygon.size()) {
             secondArc.push_back(polygon[i]);
             if (i == first) break;
@@ -1155,11 +1230,22 @@ namespace {
         auto simplifiedSecond = simplifyOpenContour(secondArc, tolerance);
 
         std::vector<ShapePoint> result;
-        result.reserve(simplifiedFirst.size() + simplifiedSecond.size());
-        result.insert(result.end(), simplifiedFirst.begin(), simplifiedFirst.end());
+        result.reserve(
+            simplifiedFirst.size() +
+            simplifiedSecond.size()
+        );
 
-        // Концы второй дуги уже есть в первой, добавляем только внутренние точки.
-        for (std::size_t i = 1; i + 1 < simplifiedSecond.size(); ++i) {
+        result.insert(
+            result.end(),
+            simplifiedFirst.begin(),
+            simplifiedFirst.end()
+        );
+
+        for (
+            std::size_t i = 1;
+            i + 1 < simplifiedSecond.size();
+            ++i
+        ) {
             result.push_back(simplifiedSecond[i]);
         }
 
@@ -1172,10 +1258,17 @@ namespace {
     // --------------------------------------------------------
 
     void applyPolygon(
-        std::vector<ShapePoint> const& polygon
+        std::vector<ShapePoint> const& polygon,
+        bool hasHoles
     ) {
-        // Уменьшаем число редактируемых вершин, сохраняя исходный контур,
-        // если упрощённый вариант вдруг окажется некорректным.
+        // Упрощение может удалить двойной мост,
+        // поэтому чертежи с отверстиями сохраняем без упрощения.
+
+        if (hasHoles) {
+            shapeEditorAddFillDrawing(polygon);
+            return;
+        }
+
         auto simplified = simplifyClosedContour(polygon, 2.5);
 
         if (
@@ -1202,17 +1295,14 @@ namespace fill_tool {
         updateButtonVisual();
     }
 
-
     bool isActive() {
         return g_fillActive;
     }
-
 
     void setButtonBackground(CCSprite* background) {
         g_fillButtonBackground = background;
         updateButtonVisual();
     }
-
 
     void updateButtonVisual() {
         if (!g_fillButtonBackground) {
@@ -1225,7 +1315,6 @@ namespace fill_tool {
                 : ccc3(155, 220, 255)
         );
     }
-
 
     bool generateAt(ShapePoint point) {
         auto editor = LevelEditorLayer::get();
@@ -1242,14 +1331,11 @@ namespace fill_tool {
             return false;
         }
 
-        // Чертежи относятся к конкретному открытому уровню.
-        // При переходе в другой LevelEditorLayer не переносим их туда.
         if (g_lastEditor && g_lastEditor != editor) {
             shapeEditorClearFillDrawings();
         }
-        g_lastEditor = editor;
 
-        // Получаем реальные контуры объектов уровня.
+        g_lastEditor = editor;
 
         auto objects = collectObjects(
             editor,
@@ -1268,13 +1354,8 @@ namespace fill_tool {
         }
 
         FillOutcome outcome;
-
         bool found = false;
-
         FillStatus lastStatus = FillStatus::NoSeed;
-
-        // Несколько разрешений, как в Harpy Editor.
-        // Если мелкая сетка не справилась, пробуем более крупную.
 
         for (double cellSize : CELL_SIZES) {
             std::vector<std::uint8_t> blocked;
@@ -1325,13 +1406,15 @@ namespace fill_tool {
             return false;
         }
 
-        auto polygon = traceLargestBoundary(
+        auto traced = traceRegionWithHoles(
             outcome,
             {
                 point.x,
                 point.y
             }
         );
+
+        auto const& polygon = traced.polygon;
 
         if (
             polygon.size() < 3 ||
@@ -1344,12 +1427,16 @@ namespace fill_tool {
             return false;
         }
 
-        applyPolygon(polygon);
+        applyPolygon(
+            polygon,
+            traced.hasHoles
+        );
 
         log::info(
-            "Allium Plus Fill Tool: created editable contour with {} cells and {} points",
+            "Allium Plus Fill Tool: created editable contour with {} cells and {} points, holes: {}",
             outcome.cells.size(),
-            polygon.size()
+            polygon.size(),
+            traced.hasHoles
         );
 
         return true;
