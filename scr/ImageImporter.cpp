@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <queue>
 #include <utility>
@@ -332,17 +333,198 @@ double colorDistance(Color const& a, Color const& b) {
     );
 }
 
-struct AdaptiveRegion {
-    int x0 = 0;
-    int y0 = 0;
-    int x1 = 0;
-    int y1 = 0;
+// ------------------------------------------------------------
+// Global adaptive triangulation
+// ------------------------------------------------------------
 
-    double score = 0.0;
-    int splitAt = 0;
-    bool splitX = true;
-    bool active = true;
+struct MeshTriangle {
+    int a = 0;
+    int b = 0;
+    int c = 0;
 };
+
+struct MeshCandidate {
+    Point point;
+    double score = 0.0;
+};
+
+bool circumcircleContains(
+    Point const& a,
+    Point const& b,
+    Point const& c,
+    Point const& p
+) {
+    double ax = a.x - p.x;
+    double ay = a.y - p.y;
+    double bx = b.x - p.x;
+    double by = b.y - p.y;
+    double cx = c.x - p.x;
+    double cy = c.y - p.y;
+
+    double determinant =
+        (ax * ax + ay * ay) * (bx * cy - cx * by) -
+        (bx * bx + by * by) * (ax * cy - cx * ay) +
+        (cx * cx + cy * cy) * (ax * by - bx * ay);
+
+    double orientation =
+        (b.x - a.x) * (c.y - a.y) -
+        (b.y - a.y) * (c.x - a.x);
+
+    // Include cocircular points. This is important for regular grid-like
+    // input, where many points naturally lie on the same circumcircle.
+    return orientation >= 0.0
+        ? determinant >= -0.0000001
+        : determinant <= 0.0000001;
+}
+
+void addMeshEdge(
+    std::map<std::pair<int, int>, int>& edges,
+    int a,
+    int b
+) {
+    if (a > b) std::swap(a, b);
+    ++edges[{a, b}];
+}
+
+std::vector<MeshTriangle> triangulatePoints(
+    std::vector<Point> const& input
+) {
+    std::vector<MeshTriangle> triangles;
+    if (input.size() < 3) return triangles;
+
+    std::vector<Point> points = input;
+
+    double minX = 0.0;
+    double minY = 0.0;
+    double maxX = 1.0;
+    double maxY = 1.0;
+
+    for (auto const& p : points) {
+        minX = std::min(minX, p.x);
+        minY = std::min(minY, p.y);
+        maxX = std::max(maxX, p.x);
+        maxY = std::max(maxY, p.y);
+    }
+
+    double span = std::max(maxX - minX, maxY - minY);
+    double cx = (minX + maxX) * 0.5;
+    double cy = (minY + maxY) * 0.5;
+    double radius = std::max(10.0, span * 16.0);
+
+    const int originalCount = static_cast<int>(points.size());
+
+    points.push_back({cx - radius * 2.0, cy - radius});
+    points.push_back({cx, cy + radius * 2.0});
+    points.push_back({cx + radius * 2.0, cy - radius});
+
+    triangles.push_back({
+        originalCount,
+        originalCount + 1,
+        originalCount + 2
+    });
+
+    for (int pointIndex = 0; pointIndex < originalCount; ++pointIndex) {
+        std::vector<bool> bad(triangles.size(), false);
+        std::map<std::pair<int, int>, int> boundary;
+        bool found = false;
+
+        for (std::size_t i = 0; i < triangles.size(); ++i) {
+            auto const& triangle = triangles[i];
+
+            if (!circumcircleContains(
+                points[triangle.a],
+                points[triangle.b],
+                points[triangle.c],
+                points[pointIndex]
+            )) {
+                continue;
+            }
+
+            bad[i] = true;
+            found = true;
+
+            addMeshEdge(boundary, triangle.a, triangle.b);
+            addMeshEdge(boundary, triangle.b, triangle.c);
+            addMeshEdge(boundary, triangle.c, triangle.a);
+        }
+
+        if (!found) continue;
+
+        std::vector<MeshTriangle> kept;
+        kept.reserve(triangles.size() + boundary.size());
+
+        for (std::size_t i = 0; i < triangles.size(); ++i) {
+            if (!bad[i]) kept.push_back(triangles[i]);
+        }
+
+        for (auto const& edge : boundary) {
+            if (edge.second != 1) continue;
+
+            int a = edge.first.first;
+            int b = edge.first.second;
+
+            double area =
+                (points[b].x - points[a].x) *
+                    (points[pointIndex].y - points[a].y) -
+                (points[b].y - points[a].y) *
+                    (points[pointIndex].x - points[a].x);
+
+            if (std::abs(area) < 0.0001) continue;
+
+            if (area > 0.0) {
+                kept.push_back({a, b, pointIndex});
+            }
+            else {
+                kept.push_back({b, a, pointIndex});
+            }
+        }
+
+        triangles.swap(kept);
+    }
+
+    triangles.erase(
+        std::remove_if(
+            triangles.begin(),
+            triangles.end(),
+            [&](MeshTriangle const& t) {
+                return t.a >= originalCount ||
+                    t.b >= originalCount ||
+                    t.c >= originalCount;
+            }
+        ),
+        triangles.end()
+    );
+
+    return triangles;
+}
+
+Color smoothedPixel(Image const& image, int x, int y) {
+    double r = 0.0;
+    double g = 0.0;
+    double b = 0.0;
+    double a = 0.0;
+    int count = 0;
+
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            Color c = pixel(image, x + ox, y + oy);
+            r += c.r;
+            g += c.g;
+            b += c.b;
+            a += c.a;
+            ++count;
+        }
+    }
+
+    double inv = 1.0 / count;
+
+    return {
+        static_cast<float>(r * inv),
+        static_cast<float>(g * inv),
+        static_cast<float>(b * inv),
+        static_cast<float>(a * inv)
+    };
+}
 
 void buildMesh(Image const& image, int requested) {
     g_state.triangles.clear();
@@ -350,345 +532,158 @@ void buildMesh(Image const& image, int requested) {
     if (image.width <= 0 || image.height <= 0) return;
 
     requested = std::max(2, requested);
-    const int maxRegions = std::max(1, requested / 2);
 
-    std::vector<AdaptiveRegion> regions;
-    regions.reserve(static_cast<std::size_t>(maxRegions) * 2);
+    // The slider is an upper budget, not a demand to reproduce every pixel.
+    // The practical cap prevents photographs from becoming huge object clouds.
+    const int pointBudget = std::clamp(requested / 2, 80, 1200);
 
-    auto analyze = [&](AdaptiveRegion& region) {
-        const int width = region.x1 - region.x0;
-        const int height = region.y1 - region.y0;
+    double imageArea =
+        static_cast<double>(image.width) * image.height;
 
-        if (width <= 0 || height <= 0) {
-            region.score = 0.0;
-            return;
+    int spacing = std::clamp(
+        static_cast<int>(std::sqrt(
+            imageArea / std::max(1.0, pointBudget * 0.42)
+        )),
+        7,
+        20
+    );
+
+    const double minSpacing = std::max(3.5, spacing * 0.48);
+    const double minSpacingSquared = minSpacing * minSpacing;
+
+    std::vector<Point> points;
+    points.reserve(pointBudget);
+
+    auto addPoint = [&](Point p) {
+        if (points.size() >= static_cast<std::size_t>(pointBudget)) {
+            return false;
         }
 
-        double sumR = 0.0;
-        double sumG = 0.0;
-        double sumB = 0.0;
-        double sumA = 0.0;
+        p.x = std::clamp(p.x, 0.0, static_cast<double>(image.width));
+        p.y = std::clamp(p.y, 0.0, static_cast<double>(image.height));
 
-        double sumR2 = 0.0;
-        double sumG2 = 0.0;
-        double sumB2 = 0.0;
-        double sumA2 = 0.0;
+        for (auto const& existing : points) {
+            double dx = existing.x - p.x;
+            double dy = existing.y - p.y;
 
-        std::vector<double> verticalEdges(
-            static_cast<std::size_t>(std::max(0, width - 1)),
-            0.0
-        );
-
-        std::vector<double> horizontalEdges(
-            static_cast<std::size_t>(std::max(0, height - 1)),
-            0.0
-        );
-
-        double maxGradient = 0.0;
-        int samples = 0;
-
-        for (int y = region.y0; y < region.y1; ++y) {
-            for (int x = region.x0; x < region.x1; ++x) {
-                Color c = pixel(image, x, y);
-
-                sumR += c.r;
-                sumG += c.g;
-                sumB += c.b;
-                sumA += c.a * 255.0;
-
-                sumR2 += c.r * c.r;
-                sumG2 += c.g * c.g;
-                sumB2 += c.b * c.b;
-                sumA2 += c.a * c.a * 65025.0;
-
-                ++samples;
-
-                if (x + 1 < region.x1) {
-                    double d = colorDistance(
-                        c,
-                        pixel(image, x + 1, y)
-                    );
-
-                    verticalEdges[x - region.x0] += d;
-                    maxGradient = std::max(maxGradient, d);
-                }
-
-                if (y + 1 < region.y1) {
-                    double d = colorDistance(
-                        c,
-                        pixel(image, x, y + 1)
-                    );
-
-                    horizontalEdges[y - region.y0] += d;
-                    maxGradient = std::max(maxGradient, d);
-                }
+            if (dx * dx + dy * dy < minSpacingSquared) {
+                return false;
             }
         }
 
-        if (samples <= 0) {
-            region.score = 0.0;
-            return;
-        }
-
-        const double inv = 1.0 / samples;
-
-        const double meanR = sumR * inv;
-        const double meanG = sumG * inv;
-        const double meanB = sumB * inv;
-        const double meanA = sumA * inv;
-
-        const double varianceR = std::max(
-            0.0,
-            sumR2 * inv - meanR * meanR
-        );
-
-        const double varianceG = std::max(
-            0.0,
-            sumG2 * inv - meanG * meanG
-        );
-
-        const double varianceB = std::max(
-            0.0,
-            sumB2 * inv - meanB * meanB
-        );
-
-        const double varianceA = std::max(
-            0.0,
-            sumA2 * inv - meanA * meanA
-        );
-
-        const double colorVariation = std::sqrt(
-            (varianceR + varianceG + varianceB) / 3.0
-        );
-
-        const double alphaVariation = std::sqrt(varianceA);
-
-        double strongestVertical = -1.0;
-        double strongestHorizontal = -1.0;
-
-        int verticalCut = region.x0 + width / 2;
-        int horizontalCut = region.y0 + height / 2;
-
-        for (int i = 0; i < static_cast<int>(verticalEdges.size()); ++i) {
-            double value = verticalEdges[i];
-
-            if (value > strongestVertical) {
-                strongestVertical = value;
-                verticalCut = region.x0 + i + 1;
-            }
-        }
-
-        for (int i = 0; i < static_cast<int>(horizontalEdges.size()); ++i) {
-            double value = horizontalEdges[i];
-
-            if (value > strongestHorizontal) {
-                strongestHorizontal = value;
-                horizontalCut = region.y0 + i + 1;
-            }
-        }
-
-        // Нормализуем силу границ, чтобы пропорции изображения
-        // не влияли на выбор направления разбиения.
-        double verticalStrength = height > 0
-            ? strongestVertical / height
-            : 0.0;
-
-        double horizontalStrength = width > 0
-            ? strongestHorizontal / width
-            : 0.0;
-
-        region.splitX = verticalStrength >= horizontalStrength;
-
-        if (width < 2) region.splitX = false;
-        if (height < 2) region.splitX = true;
-
-        if (region.splitX) {
-            region.splitAt = std::clamp(
-                verticalCut,
-                region.x0 + 1,
-                region.x1 - 1
-            );
-        }
-        else {
-            region.splitAt = std::clamp(
-                horizontalCut,
-                region.y0 + 1,
-                region.y1 - 1
-            );
-        }
-
-        double averageVertical = width > 1
-            ? std::accumulate(
-                verticalEdges.begin(),
-                verticalEdges.end(),
-                0.0
-            ) / ((width - 1) * height)
-            : 0.0;
-
-        double averageHorizontal = height > 1
-            ? std::accumulate(
-                horizontalEdges.begin(),
-                horizontalEdges.end(),
-                0.0
-            ) / ((height - 1) * width)
-            : 0.0;
-
-        region.score =
-            colorVariation +
-            alphaVariation * 1.8 +
-            std::max(averageVertical, averageHorizontal) * 0.45 +
-            maxGradient * 0.12;
+        points.push_back(p);
+        return true;
     };
 
-    AdaptiveRegion root;
-    root.x0 = 0;
-    root.y0 = 0;
-    root.x1 = image.width;
-    root.y1 = image.height;
+    // Preserve the complete rectangular image boundary.
+    addPoint({0.0, 0.0});
+    addPoint({static_cast<double>(image.width), 0.0});
+    addPoint({
+        static_cast<double>(image.width),
+        static_cast<double>(image.height)
+    });
+    addPoint({0.0, static_cast<double>(image.height)});
 
-    analyze(root);
-    regions.push_back(root);
-
-    // Сначала разбиваем наиболее сложные участки.
-    // Ползунок задаёт максимальный бюджет полигонов.
-    std::priority_queue<std::pair<double, std::size_t>> pending;
-
-    constexpr double DETAIL_THRESHOLD = 13.0;
-
-    if (root.score > DETAIL_THRESHOLD) {
-        pending.push({root.score, 0});
+    for (int x = spacing; x < image.width; x += spacing) {
+        addPoint({static_cast<double>(x), 0.0});
+        addPoint({static_cast<double>(x), static_cast<double>(image.height)});
     }
 
-    int activeRegions = 1;
-
-    while (!pending.empty() && activeRegions < maxRegions) {
-        auto item = pending.top();
-        pending.pop();
-
-        const std::size_t index = item.second;
-
-        if (index >= regions.size()) continue;
-        if (!regions[index].active) continue;
-        if (item.first <= DETAIL_THRESHOLD) continue;
-
-        AdaptiveRegion parent = regions[index];
-        int cut = parent.splitAt;
-
-        AdaptiveRegion first;
-        AdaptiveRegion second;
-
-        if (parent.splitX) {
-            if (cut <= parent.x0 || cut >= parent.x1) continue;
-
-            first.x0 = parent.x0;
-            first.y0 = parent.y0;
-            first.x1 = cut;
-            first.y1 = parent.y1;
-
-            second.x0 = cut;
-            second.y0 = parent.y0;
-            second.x1 = parent.x1;
-            second.y1 = parent.y1;
-        }
-        else {
-            if (cut <= parent.y0 || cut >= parent.y1) continue;
-
-            first.x0 = parent.x0;
-            first.y0 = parent.y0;
-            first.x1 = parent.x1;
-            first.y1 = cut;
-
-            second.x0 = parent.x0;
-            second.y0 = cut;
-            second.x1 = parent.x1;
-            second.y1 = parent.y1;
-        }
-
-        analyze(first);
-        analyze(second);
-
-        regions[index].active = false;
-
-        const std::size_t firstIndex = regions.size();
-        regions.push_back(first);
-
-        const std::size_t secondIndex = regions.size();
-        regions.push_back(second);
-
-        if (first.score > DETAIL_THRESHOLD) {
-            pending.push({first.score, firstIndex});
-        }
-
-        if (second.score > DETAIL_THRESHOLD) {
-            pending.push({second.score, secondIndex});
-        }
-
-        ++activeRegions;
+    for (int y = spacing; y < image.height; y += spacing) {
+        addPoint({0.0, static_cast<double>(y)});
+        addPoint({static_cast<double>(image.width), static_cast<double>(y)});
     }
 
-    // Каждый конечный участок превращается в два крупных треугольника.
-    // Однотонные области остаются простыми, сложные получают больше деталей.
-    for (auto const& region : regions) {
-        if (!region.active) continue;
-
-        Point tl{
-            static_cast<double>(region.x0),
-            static_cast<double>(region.y0)
-        };
-
-        Point tr{
-            static_cast<double>(region.x1),
-            static_cast<double>(region.y0)
-        };
-
-        Point bl{
-            static_cast<double>(region.x0),
-            static_cast<double>(region.y1)
-        };
-
-        Point br{
-            static_cast<double>(region.x1),
-            static_cast<double>(region.y1)
-        };
-
-        Color cTL = pixel(image, region.x0, region.y0);
-        Color cTR = pixel(image, region.x1 - 1, region.y0);
-        Color cBL = pixel(image, region.x0, region.y1 - 1);
-        Color cBR = pixel(image, region.x1 - 1, region.y1 - 1);
-
-        bool useTLBR =
-            colorDistance(cTL, cBR) <= colorDistance(cTR, cBL);
-
-        Triangle first;
-        Triangle second;
-
-        if (useTLBR) {
-            first.p = {tl, tr, br};
-            second.p = {tl, br, bl};
+    // Broad scaffold: large connected triangles cover calm areas.
+    for (
+        int y = spacing / 2;
+        y < image.height && points.size() < static_cast<std::size_t>(pointBudget);
+        y += spacing
+    ) {
+        for (
+            int x = spacing / 2;
+            x < image.width && points.size() < static_cast<std::size_t>(pointBudget);
+            x += spacing
+        ) {
+            addPoint({x + 0.5, y + 0.5});
         }
-        else {
-            first.p = {tl, tr, bl};
-            second.p = {tr, br, bl};
-        }
+    }
 
-        first.color = averageTriangleColor(
+    // Refine only around strong, smoothed color transitions. This ignores
+    // much of the fine photographic grain and compression noise.
+    std::vector<MeshCandidate> candidates;
+    candidates.reserve(
+        static_cast<std::size_t>(image.width) * image.height / 9
+    );
+
+    for (int y = 2; y < image.height - 2; y += 3) {
+        for (int x = 2; x < image.width - 2; x += 3) {
+            Color left = smoothedPixel(image, x - 1, y);
+            Color right = smoothedPixel(image, x + 1, y);
+            Color top = smoothedPixel(image, x, y - 1);
+            Color bottom = smoothedPixel(image, x, y + 1);
+
+            double horizontal = colorDistance(left, right);
+            double vertical = colorDistance(top, bottom);
+            double score = std::max(horizontal, vertical);
+
+            if (score < 34.0) continue;
+
+            candidates.push_back({
+                {x + 0.5, y + 0.5},
+                score
+            });
+        }
+    }
+
+    std::sort(
+        candidates.begin(),
+        candidates.end(),
+        [](MeshCandidate const& a, MeshCandidate const& b) {
+            return a.score > b.score;
+        }
+    );
+
+    for (auto const& candidate : candidates) {
+        if (points.size() >= static_cast<std::size_t>(pointBudget)) break;
+        addPoint(candidate.point);
+    }
+
+    // One global Delaunay mesh: neighboring triangles share vertices and
+    // edges rather than independently imitating tiny rectangular pixels.
+    auto mesh = triangulatePoints(points);
+
+    for (auto const& item : mesh) {
+        Triangle triangle;
+        triangle.p = {
+            points[item.a],
+            points[item.b],
+            points[item.c]
+        };
+
+        double area = std::abs(
+            (triangle.p[1].x - triangle.p[0].x) *
+                (triangle.p[2].y - triangle.p[0].y) -
+            (triangle.p[1].y - triangle.p[0].y) *
+                (triangle.p[2].x - triangle.p[0].x)
+        ) * 0.5;
+
+        if (area < 1.0) continue;
+
+        triangle.color = averageTriangleColor(
             image,
-            first.p[0],
-            first.p[1],
-            first.p[2]
+            triangle.p[0],
+            triangle.p[1],
+            triangle.p[2]
         );
 
-        second.color = averageTriangleColor(
-            image,
-            second.p[0],
-            second.p[1],
-            second.p[2]
-        );
-
-        g_state.triangles.push_back(first);
-        g_state.triangles.push_back(second);
+        g_state.triangles.push_back(triangle);
     }
 }
+
+// ------------------------------------------------------------
+// Existing preview, deformation and object creation
+// ------------------------------------------------------------
 
 Point transformPoint(Point const& p) {
     double width = std::max(
