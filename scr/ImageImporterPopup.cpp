@@ -1,8 +1,7 @@
-
 #include "ImageImporterPopup.hpp"
-
 #include "ImageImporter.hpp"
 
+#include <Geode/ui/SliderNode.hpp>
 #include <Geode/utils/async.hpp>
 #include <Geode/utils/file.hpp>
 
@@ -21,10 +20,7 @@ void ImageImporterPopup::addButton(
     std::function<void()> callback
 ) {
     auto menu = CCMenu::create();
-
-    if (!menu) {
-        return;
-    }
+    if (!menu) return;
 
     menu->setPosition({x, y});
 
@@ -42,9 +38,7 @@ void ImageImporterPopup::addButton(
     auto button = geode::cocos::CCMenuItemExt::createSpriteExtra(
         sprite,
         [callback](CCMenuItemSpriteExtra*) {
-            if (callback) {
-                callback();
-            }
+            if (callback) callback();
         }
     );
 
@@ -53,21 +47,12 @@ void ImageImporterPopup::addButton(
 }
 
 void ImageImporterPopup::updateSettingsLabels() {
-    m_triangleCount = std::clamp(
-        m_triangleCount,
-        500,
-        24000
-    );
-
-    m_triangleCount =
-        500 + ((m_triangleCount - 500) / 5) * 5;
+    m_triangleCount = std::clamp(m_triangleCount, 500, 24000);
+    m_triangleCount = 500 + ((m_triangleCount - 500) / 5) * 5;
 
     if (m_countLabel) {
         m_countLabel->setString(
-            fmt::format(
-                "TRIANGLES: {}",
-                m_triangleCount
-            ).c_str()
+            fmt::format("TRIANGLES: {}", m_triangleCount).c_str()
         );
     }
 
@@ -80,11 +65,16 @@ void ImageImporterPopup::updateSettingsLabels() {
     }
 
     if (m_status) {
-        m_status->setString(
-            m_imageBytes.empty()
-                ? "SELECT AN IMAGE"
-                : "IMAGE READY"
-        );
+        if (image_importer::isPreviewActive()) {
+            m_status->setString("IMAGE PREVIEW READY - DEFORM IT");
+        }
+        else {
+            m_status->setString(
+                m_imageBytes.empty()
+                    ? "SELECT AN IMAGE"
+                    : "IMAGE READY"
+            );
+        }
     }
 }
 
@@ -115,15 +105,11 @@ void ImageImporterPopup::openImagePicker() {
                     "Could not open the image picker.",
                     "OK"
                 )->show();
-
                 return;
             }
 
             auto selected = std::move(result).unwrap();
-
-            if (!selected.has_value()) {
-                return;
-            }
+            if (!selected.has_value()) return;
 
             auto readResult =
                 geode::utils::file::readBinary(*selected);
@@ -134,7 +120,6 @@ void ImageImporterPopup::openImagePicker() {
                     "Could not read the selected image.",
                     "OK"
                 )->show();
-
                 return;
             }
 
@@ -150,40 +135,53 @@ void ImageImporterPopup::openImagePicker() {
                     std::move(bytes)
                 );
 
-            if (popup) {
-                popup->show();
-            }
+            if (popup) popup->show();
         }
     );
 }
 
 void ImageImporterPopup::importSelectedImage() {
     if (m_imageBytes.empty()) {
-        if (m_status) {
-            m_status->setString("SELECT AN IMAGE FIRST");
-        }
-
+        if (m_status) m_status->setString("SELECT AN IMAGE FIRST");
         return;
     }
 
-    auto editorUI = EditorUI::get();
+    auto ui = EditorUI::get();
 
-    if (!editorUI || !editorUI->m_editorLayer) {
+    if (!ui || !ui->m_editorLayer) {
         FLAlertLayer::create(
             "IMAGE IMPORTER",
             "Open a level in the Geometry Dash editor first.",
             "OK"
         )->show();
-
         return;
     }
 
-    auto result = image_importer::importImage(
-        editorUI->m_editorLayer,
+    if (!image_importer::beginPreview(
+        ui->m_editorLayer,
         m_imageBytes,
         m_triangleCount,
         m_removeBackground
-    );
+    )) {
+        FLAlertLayer::create(
+            "IMAGE IMPORTER",
+            "Could not create the image preview. Check that the image is valid.",
+            "OK"
+        )->show();
+        return;
+    }
+
+    this->onClose(nullptr);
+
+    FLAlertLayer::create(
+        "IMAGE IMPORTER",
+        "Image preview created. Drag the eight handles to deform it. Drag the center to move it. Open Image Importer again and press APPLY when ready.",
+        "OK"
+    )->show();
+}
+
+void ImageImporterPopup::applyDeformedImage() {
+    auto result = image_importer::applyPreview();
 
     if (!result) {
         FLAlertLayer::create(
@@ -191,18 +189,16 @@ void ImageImporterPopup::importSelectedImage() {
             result.unwrapErr().c_str(),
             "OK"
         )->show();
-
         return;
     }
 
     int count = result.unwrap();
-
     this->onClose(nullptr);
 
     FLAlertLayer::create(
         "IMAGE IMPORTER",
         fmt::format(
-            "Image imported successfully. Created {} polygon objects.",
+            "Image applied. Created {} editable triangle objects.",
             count
         ).c_str(),
         "OK"
@@ -212,7 +208,7 @@ void ImageImporterPopup::importSelectedImage() {
 bool ImageImporterPopup::init(
     std::vector<std::uint8_t> bytes
 ) {
-    if (!Popup::init(340.f, 220.f)) {
+    if (!Popup::init(360.f, 300.f)) {
         return false;
     }
 
@@ -226,15 +222,41 @@ bool ImageImporterPopup::init(
     );
 
     if (m_status) {
-        m_status->setScale(0.32f);
-        m_status->setPosition({170.f, 184.f});
+        m_status->setScale(0.30f);
+        m_status->setPosition({180.f, 265.f});
         m_mainLayer->addChild(m_status);
+    }
+
+    // Большая область настоящего предпросмотра изображения.
+    auto previewBackground = CCLayerColor::create(
+        {20, 20, 25, 255},
+        150.f,
+        100.f
+    );
+
+    previewBackground->setPosition({105.f, 145.f});
+    m_mainLayer->addChild(previewBackground);
+
+    m_imagePreview = CCDrawNode::create();
+
+    if (m_imagePreview) {
+        m_imagePreview->setPosition({105.f, 145.f});
+        m_mainLayer->addChild(m_imagePreview, 2);
+
+        if (!m_imageBytes.empty()) {
+            image_importer::drawPopupPreview(
+                m_imagePreview,
+                m_imageBytes,
+                150.f,
+                100.f
+            );
+        }
     }
 
     addButton(
         "SELECT IMAGE",
-        170.f,
-        145.f,
+        180.f,
+        125.f,
         [this]() {
             openImagePicker();
         }
@@ -246,66 +268,42 @@ bool ImageImporterPopup::init(
     );
 
     if (m_countLabel) {
-        m_countLabel->setScale(0.31f);
-        m_countLabel->setPosition({170.f, 105.f});
+        m_countLabel->setScale(0.30f);
+        m_countLabel->setPosition({180.f, 96.f});
         m_mainLayer->addChild(m_countLabel);
     }
 
-    addButton(
-        "-500",
-        65.f,
-        105.f,
-        [this]() {
-            m_triangleCount = std::max(
+    m_countSlider = geode::SliderNode::create(
+        [this](geode::SliderNode*, float value) {
+            m_triangleCount = static_cast<int>(
+                std::round(value / 5.f) * 5.f
+            );
+
+            m_triangleCount = std::clamp(
+                m_triangleCount,
                 500,
-                m_triangleCount - 500
+                24000
             );
 
             updateSettingsLabels();
         }
     );
 
-    addButton(
-        "-5",
-        115.f,
-        105.f,
-        [this]() {
-            m_triangleCount = std::max(
-                500,
-                m_triangleCount - 5
-            );
+    if (m_countSlider) {
+        m_countSlider->setMin(500.f);
+        m_countSlider->setMax(24000.f);
+        m_countSlider->setSnapStep(5.f);
+        m_countSlider->setContentSize({190.f, 12.f});
+        m_countSlider->setPosition({180.f, 76.f});
+        m_countSlider->setTouchPriority(
+            kCCMenuHandlerPriority - 1
+        );
 
-            updateSettingsLabels();
-        }
-    );
-
-    addButton(
-        "+5",
-        225.f,
-        105.f,
-        [this]() {
-            m_triangleCount = std::min(
-                24000,
-                m_triangleCount + 5
-            );
-
-            updateSettingsLabels();
-        }
-    );
-
-    addButton(
-        "+500",
-        275.f,
-        105.f,
-        [this]() {
-            m_triangleCount = std::min(
-                24000,
-                m_triangleCount + 500
-            );
-
-            updateSettingsLabels();
-        }
-    );
+        m_mainLayer->addChild(m_countSlider, 5);
+        m_countSlider->setValue(
+            static_cast<float>(m_triangleCount)
+        );
+    }
 
     m_backgroundLabel = CCLabelBMFont::create(
         "BACKGROUND: KEEP",
@@ -313,29 +311,41 @@ bool ImageImporterPopup::init(
     );
 
     if (m_backgroundLabel) {
-        m_backgroundLabel->setScale(0.28f);
-        m_backgroundLabel->setPosition({170.f, 68.f});
+        m_backgroundLabel->setScale(0.27f);
+        m_backgroundLabel->setPosition({180.f, 48.f});
         m_mainLayer->addChild(m_backgroundLabel);
     }
 
     addButton(
         "TOGGLE",
-        170.f,
-        39.f,
+        180.f,
+        24.f,
         [this]() {
             m_removeBackground = !m_removeBackground;
             updateSettingsLabels();
         }
     );
 
-    addButton(
-        "IMPORT",
-        170.f,
-        5.f,
-        [this]() {
-            importSelectedImage();
-        }
-    );
+    if (image_importer::isPreviewActive()) {
+        addButton(
+            "APPLY",
+            180.f,
+            -3.f,
+            [this]() {
+                applyDeformedImage();
+            }
+        );
+    }
+    else {
+        addButton(
+            "IMPORT",
+            180.f,
+            -3.f,
+            [this]() {
+                importSelectedImage();
+            }
+        );
+    }
 
     updateSettingsLabels();
 
