@@ -17,6 +17,9 @@ using namespace geode::prelude;
 
 namespace image_importer {
 
+void cancelPreview();
+void updatePreview();
+
 namespace {
 
 constexpr int TRIANGLE_ID = 693;
