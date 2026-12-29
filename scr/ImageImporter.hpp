@@ -5,6 +5,9 @@
 #include <functional>
 #include <vector>
 
+class LevelEditorLayer;
+
+// Image Importer popup interface.
 class ImageImporterPopup : public geode::Popup {
 protected:
     std::vector<std::uint8_t> m_imageBytes;
@@ -40,3 +43,40 @@ public:
         std::vector<std::uint8_t> bytes
     );
 };
+
+// Public API shared by the popup and editor touch handler.
+namespace image_importer {
+
+bool beginPreview(
+    LevelEditorLayer* editorLayer,
+    std::vector<std::uint8_t> const& bytes,
+    int triangleCount,
+    bool removeBackground
+);
+
+bool isPreviewActive();
+void updatePreview();
+
+bool beginEdit(cocos2d::CCPoint point);
+void moveEdit(cocos2d::CCPoint point);
+void endEdit();
+
+geode::Result<int> applyPreview();
+
+void cancelPreview();
+
+geode::Result<int> importImage(
+    LevelEditorLayer* editorLayer,
+    std::vector<std::uint8_t> const& bytes,
+    int triangleCount,
+    bool removeBackground
+);
+
+bool drawPopupPreview(
+    cocos2d::CCDrawNode* node,
+    std::vector<std::uint8_t> const& bytes,
+    float width,
+    float height
+);
+
+} // namespace image_importer
