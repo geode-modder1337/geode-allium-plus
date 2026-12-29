@@ -6,4 +6,3 @@ Drawing tools for geometry dash editor. think of it as an unofficial DLC for the
 * "brush sets" Lets you make sets of any objects and use them with the tools
 * "shape editor" Lets you draw any possible shape with polygons and then fill it with either triangles or a set of blocks
 * "text editor" lets you import any possible font into the game and then use it to write the text in your level with either triangles or a set of blocks and resize the text however you want
-# mod was made using AI!!!
