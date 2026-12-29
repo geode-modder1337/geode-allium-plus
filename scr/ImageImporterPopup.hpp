@@ -16,7 +16,7 @@ protected:
 
     geode::SliderNode* m_countSlider = nullptr;
 
-    int m_triangleCount = 500;
+    int m_triangleCount = 2400;
     bool m_removeBackground = false;
 
     bool init(std::vector<std::uint8_t> bytes);
