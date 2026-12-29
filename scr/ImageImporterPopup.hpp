@@ -1,8 +1,10 @@
+
 #pragma once
 
 #include <Geode/Geode.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 class ImageImporterPopup : public geode::Popup {
