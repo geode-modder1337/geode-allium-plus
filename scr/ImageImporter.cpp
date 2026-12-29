@@ -1,3 +1,4 @@
+
 #include "ImageImporter.hpp"
 
 #include "third_party/stb_image.h"
@@ -609,10 +610,6 @@ void buildRegion(
         rect.x1 <= rect.x0 ||
         rect.y1 <= rect.y0
     ) {
-        return;
-    }
-
-    if (context.leaves >= context.maxLeaves) {
         return;
     }
 
