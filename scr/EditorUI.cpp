@@ -1,4 +1,3 @@
-
 #include "ArtStudioCore.hpp"
 
 #include "ArtStudioPopup.hpp"
@@ -8,6 +7,7 @@
 #include "ShapeEditorCore.hpp"
 #include "LassoTool.hpp"
 #include "FillTool.hpp"
+#include "DropperTool.hpp"
 #include "ShapeEditorPopup.hpp"
 #include "TextStudioPopup.hpp"
 
@@ -111,6 +111,15 @@ class $modify(ArtStudioEditorUI, EditorUI) {
         cocos2d::CCEvent* event
     ) {
         if (
+            dropper_tool::touchBegan(
+                this,
+                touch
+            )
+        ) {
+            return true;
+        }
+
+        if (
             editor_input::touchBegan(
                 this,
                 m_fields->input,
@@ -133,6 +142,15 @@ class $modify(ArtStudioEditorUI, EditorUI) {
         cocos2d::CCEvent* event
     ) {
         if (
+            dropper_tool::touchMoved(
+                this,
+                touch
+            )
+        ) {
+            return;
+        }
+
+        if (
             editor_input::touchMoved(
                 this,
                 m_fields->input,
@@ -154,6 +172,15 @@ class $modify(ArtStudioEditorUI, EditorUI) {
         cocos2d::CCTouch* touch,
         cocos2d::CCEvent* event
     ) {
+        if (
+            dropper_tool::touchEnded(
+                this,
+                touch
+            )
+        ) {
+            return;
+        }
+
         if (
             editor_input::touchEnded(
                 this,
@@ -206,6 +233,11 @@ class $modify(ArtStudioEditorUI, EditorUI) {
         // Reset Fill Tool.
         fill_tool::setActive(false);
         fill_tool::setButtonBackground(nullptr);
+
+        // Reset Dropper.
+        dropper_tool::setActive(false);
+        dropper_tool::setButtonBackground(nullptr);
+        dropper_tool::setPreviewNode(nullptr);
 
         // Reset Shape Presets.
         shape_presets::setPreviewNode(nullptr);
@@ -277,6 +309,20 @@ class $modify(ArtStudioEditorUI, EditorUI) {
 
                 shape_presets::setPreviewNode(
                     presetPreview
+                );
+            }
+
+            // Dropper preview.
+            auto dropperPreview = CCDrawNode::create();
+
+            if (dropperPreview) {
+                m_editorLayer->m_objectLayer->addChild(
+                    dropperPreview,
+                    1000004
+                );
+
+                dropper_tool::setPreviewNode(
+                    dropperPreview
                 );
             }
         }
@@ -396,6 +442,7 @@ class $modify(ArtStudioEditorUI, EditorUI) {
 
                     lasso_tool::setActive(false);
                     fill_tool::setActive(false);
+                    dropper_tool::setActive(false);
 
                     shape_presets::setActive(false);
                     shape_presets::cancel();
@@ -410,6 +457,7 @@ class $modify(ArtStudioEditorUI, EditorUI) {
                     updateLassoButtonVisual();
                     updatePresetButtonVisual();
                     fill_tool::updateButtonVisual();
+                    dropper_tool::updateButtonVisual();
                 }
             }
         );
@@ -423,6 +471,7 @@ class $modify(ArtStudioEditorUI, EditorUI) {
         updateLassoButtonVisual();
         updatePresetButtonVisual();
         fill_tool::updateButtonVisual();
+        dropper_tool::updateButtonVisual();
 
         log::info(
             "Allium Plus toolbar initialized!"
