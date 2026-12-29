@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Geode/Geode.hpp>
-
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -13,6 +12,9 @@ protected:
     cocos2d::CCLabelBMFont* m_status = nullptr;
     cocos2d::CCLabelBMFont* m_countLabel = nullptr;
     cocos2d::CCLabelBMFont* m_backgroundLabel = nullptr;
+    cocos2d::CCDrawNode* m_imagePreview = nullptr;
+
+    geode::SliderNode* m_countSlider = nullptr;
 
     int m_triangleCount = 500;
     bool m_removeBackground = false;
@@ -29,6 +31,7 @@ protected:
     void openImagePicker();
     void updateSettingsLabels();
     void importSelectedImage();
+    void applyDeformedImage();
 
 public:
     static ImageImporterPopup* create();
