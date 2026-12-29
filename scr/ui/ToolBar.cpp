@@ -8,6 +8,7 @@
 #include "../ShapeEditorPopup.hpp"
 #include "../ShapePresetsPopup.hpp"
 #include "../TextStudioPopup.hpp"
+#include "../ImageImporterPopup.hpp"
 
 #include "../LassoTool.hpp"
 #include "../FillTool.hpp"
@@ -59,8 +60,7 @@ namespace art_studio_ui {
             buttons.push_back(button);
         };
 
-
-        // SETTINGS — FIRST BUTTON
+        // SETTINGS
 
         addButton(
             "Settings.png"_spr,
@@ -71,7 +71,6 @@ namespace art_studio_ui {
                 }
             }
         );
-
 
         // OBJECT SETTINGS
 
@@ -84,7 +83,6 @@ namespace art_studio_ui {
                 }
             }
         );
-
 
         // OBJECT BRUSH
 
@@ -144,7 +142,6 @@ namespace art_studio_ui {
             }
         );
 
-
         // SHAPE EDITOR
 
         addButton(
@@ -156,7 +153,6 @@ namespace art_studio_ui {
                 }
             }
         );
-
 
         // SHAPE PRESETS
 
@@ -180,7 +176,6 @@ namespace art_studio_ui {
             }
         );
 
-
         // LASSO TOOL
 
         addButton(
@@ -197,7 +192,6 @@ namespace art_studio_ui {
                     dropper_tool::setActive(false);
 
                     lasso_tool::setActive(false);
-
                     fill_tool::setActive(false);
 
                     shape_presets::setActive(false);
@@ -211,7 +205,6 @@ namespace art_studio_ui {
                 fill_tool::updateButtonVisual();
             }
         );
-
 
         // FILL TOOL
 
@@ -239,7 +232,6 @@ namespace art_studio_ui {
                 fill_tool::setActive(enable);
             }
         );
-
 
         // DROPPER TOOL
 
@@ -269,6 +261,35 @@ namespace art_studio_ui {
             }
         );
 
+        // IMAGE IMPORTER
+
+        addButton(
+            "ImageTool.png"_spr,
+            "allium-plus-image-importer",
+            [](CCMenuItemSpriteExtra*) {
+                // Disable other drawing tools before opening the importer.
+                g_brushActive = false;
+                clearGlobalBrushPreview();
+                updateBrushButtonVisual();
+
+                lasso_tool::setActive(false);
+                updateLassoButtonVisual();
+
+                fill_tool::setActive(false);
+                fill_tool::updateButtonVisual();
+
+                dropper_tool::setActive(false);
+                dropper_tool::updateButtonVisual();
+
+                shape_presets::setActive(false);
+                shape_presets::cancel();
+                updatePresetButtonVisual();
+
+                if (auto popup = ImageImporterPopup::create()) {
+                    popup->show();
+                }
+            }
+        );
 
         // TEXT STUDIO
 
