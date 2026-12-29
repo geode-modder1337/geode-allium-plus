@@ -62,6 +62,7 @@ struct State {
     std::vector<Triangle> triangles;
 
     std::array<Point, 8> box{};
+    std::array<Point, 8> originalBox{};
     Point translation{};
 
     CCDrawNode* preview = nullptr;
@@ -249,9 +250,6 @@ void buildMesh(Image const& image, int requested) {
         )) + 1
     );
 
-    // Неравномерная треугольная сетка.
-    // Внутренние узлы слегка смещаются, поэтому изображение
-    // не превращается в набор квадратных пиксельных ячеек.
     std::vector<Point> vertices(
         static_cast<std::size_t>(columns) * rows
     );
@@ -272,7 +270,6 @@ void buildMesh(Image const& image, int requested) {
                 x > 0 && x < columns - 1 &&
                 y > 0 && y < rows - 1
             ) {
-                // Детерминированное смещение без случайных зависимостей.
                 double seed = std::sin(x * 127.1 + y * 311.7);
                 double seed2 = std::cos(x * 269.5 + y * 183.3);
 
@@ -314,7 +311,6 @@ void buildMesh(Image const& image, int requested) {
         }
     }
 
-    // Не превышаем запрошенное число треугольников.
     if (
         g_state.triangles.size() >
         static_cast<std::size_t>(requested)
@@ -326,22 +322,22 @@ void buildMesh(Image const& image, int requested) {
 Point transformPoint(Point const& p) {
     double width = std::max(
         1.0,
-        g_state.box[1].x - g_state.box[0].x
+        g_state.originalBox[1].x - g_state.originalBox[0].x
     );
 
     double height = std::max(
         1.0,
-        g_state.box[3].y - g_state.box[0].y
+        g_state.originalBox[3].y - g_state.originalBox[0].y
     );
 
     double u = std::clamp(
-        (p.x - g_state.box[0].x) / width,
+        (p.x - g_state.originalBox[0].x) / width,
         0.0,
         1.0
     );
 
     double v = std::clamp(
-        (p.y - g_state.box[0].y) / height,
+        (p.y - g_state.originalBox[0].y) / height,
         0.0,
         1.0
     );
@@ -386,19 +382,31 @@ Point transformPoint(Point const& p) {
         result.y += (g_state.box[i + 4].y - mids[i].y) * weights[i];
     }
 
-    result.x += g_state.translation.x;
-    result.y += g_state.translation.y;
-
     return result;
 }
 
 Point imageToEditor(Point p) {
-    p = transformPoint(p);
+    double width =
+        g_state.originalBox[1].x - g_state.originalBox[0].x;
 
-    return {
-        p.x + g_state.translation.x,
-        p.y + g_state.translation.y
+    double height =
+        g_state.originalBox[3].y - g_state.originalBox[0].y;
+
+    Point local {
+        g_state.originalBox[0].x +
+            p.x * width / g_state.image.width,
+
+        g_state.originalBox[0].y +
+            (g_state.image.height - p.y) *
+            height / g_state.image.height
     };
+
+    Point result = transformPoint(local);
+
+    result.x += g_state.translation.x;
+    result.y += g_state.translation.y;
+
+    return result;
 }
 
 void drawLine(
@@ -428,6 +436,7 @@ void drawTransformBox(CCDrawNode* node) {
     for (int i = 0; i < 8; ++i) {
         Point a = g_state.box[order[i]] + g_state.translation;
         Point b = g_state.box[order[(i + 1) % 8]] + g_state.translation;
+
         drawLine(node, a, b, frame, 2.2f);
     }
 
@@ -504,100 +513,105 @@ bool createTriangle(
     if (!editor || !created || color.a < 0.08f) return false;
 
     constexpr double PI = 3.14159265358979323846;
+    constexpr double OBJECT_SCALE = 30.0;
 
-    Point ab = b - a;
-    Point ac = c - a;
+    // Объект 693 использует ту же систему базисных векторов,
+    // что и генератор треугольников Shape Editor.
+    Point const& p1 = a;
+    Point const& p2 = b;
+    Point const& p3 = c;
 
-    double lenX = std::sqrt(ab.x * ab.x + ab.y * ab.y) / 30.0;
-    double lenY = std::sqrt(ac.x * ac.x + ac.y * ac.y) / 30.0;
+    double ix = (p1.x - p3.x) / OBJECT_SCALE;
+    double iy = (p1.y - p3.y) / OBJECT_SCALE;
+    double jx = (p2.x - p1.x) / OBJECT_SCALE;
+    double jy = (p2.y - p1.y) / OBJECT_SCALE;
 
-    if (lenX < 0.01 || lenY < 0.01) return false;
+    double scaleX = std::sqrt(ix * ix + iy * iy);
+    double scaleY = std::sqrt(jx * jx + jy * jy);
 
-    Point center {
-        (a.x + b.x + c.x) / 3.0,
-        (a.y + b.y + c.y) / 3.0
+    if (scaleX < 0.001 || scaleY < 0.001) return false;
+
+    Point position {
+        (p2.x + p3.x) * 0.5,
+        (p2.y + p3.y) * 0.5
     };
 
     auto object = editor->createObject(
         TRIANGLE_ID,
-        ccp(center.x, center.y),
+        ccp(position.x, position.y),
         false
     );
 
     if (!object) return false;
 
-    double angleX = std::atan2(ab.y, ab.x) * 180.0 / PI;
-    double angleY = std::atan2(ac.y, ac.x) * 180.0 / PI;
+    double rotationY = std::atan2(-iy, ix);
+    double rotationX = std::atan2(jx, jy);
 
-    object->setRotationX(static_cast<float>(angleX));
-    object->setRotationY(static_cast<float>(angleY));
+    object->setRotationX(
+        static_cast<float>(rotationX * 180.0 / PI)
+    );
 
-    object->updateCustomScaleX(static_cast<float>(lenX));
-    object->updateCustomScaleY(static_cast<float>(lenY));
+    object->setRotationY(
+        static_cast<float>(rotationY * 180.0 / PI)
+    );
 
-    HSV:
-    {
-        float r = color.r / 255.f;
-        float g = color.g / 255.f;
-        float bl = color.b / 255.f;
+    object->updateCustomScaleX(static_cast<float>(scaleX));
+    object->updateCustomScaleY(static_cast<float>(scaleY));
 
-        float mx = std::max({r, g, bl});
-        float mn = std::min({r, g, bl});
-        float delta = mx - mn;
+    float r = std::clamp(color.r / 255.f, 0.f, 1.f);
+    float g = std::clamp(color.g / 255.f, 0.f, 1.f);
+    float bl = std::clamp(color.b / 255.f, 0.f, 1.f);
 
-        float h = 0.f;
-        float s = mx <= 0.f ? 0.f : delta / mx;
+    float mx = std::max({r, g, bl});
+    float mn = std::min({r, g, bl});
+    float delta = mx - mn;
 
-        if (delta > 0.0001f) {
-            if (mx == r) h = 60.f * std::fmod((g - bl) / delta, 6.f);
-            else if (mx == g) h = 60.f * ((bl - r) / delta + 2.f);
-            else h = 60.f * ((r - g) / delta + 4.f);
+    float hue = 0.f;
+    float saturation = mx <= 0.0001f ? 0.f : delta / mx;
+
+    if (delta > 0.0001f) {
+        if (mx == r) {
+            hue = 60.f * std::fmod((g - bl) / delta, 6.f);
         }
-
-        if (h < 0.f) h += 360.f;
-        if (h > 180.f) h -= 360.f;
-
-        int colorID = mx <= 0.035f ? 1010 : COLOR_ID;
-
-        auto apply = [&](GJSpriteColor* channel) {
-            if (!channel) return;
-
-            channel->m_colorID = colorID;
-
-            if (colorID != 1010) {
-                channel->m_hsv.h = h;
-                channel->m_hsv.s = s;
-                channel->m_hsv.absoluteSaturation = false;
-                channel->m_hsv.v = mx - 1.f;
-                channel->m_hsv.absoluteBrightness = true;
-                channel->m_usesHSV = true;
-            }
-
-            channel->m_opacity = std::clamp(color.a, 0.f, 1.f);
-            object->m_updateParents = true;
-        };
-
-        apply(object->m_baseColor);
-        apply(object->m_detailColor);
-
-        object->updateHSVState();
-        object->saveActiveColors();
-
-        ccColor3B target = {
-            static_cast<GLubyte>(std::clamp(color.r, 0.f, 255.f)),
-            static_cast<GLubyte>(std::clamp(color.g, 0.f, 255.f)),
-            static_cast<GLubyte>(std::clamp(color.b, 0.f, 255.f))
-        };
-
-        object->updateMainColor(target);
-        object->updateSecondaryColor(target);
-        object->setOpacity(static_cast<GLubyte>(
-            std::clamp(color.a * 255.f, 0.f, 255.f)
-        ));
+        else if (mx == g) {
+            hue = 60.f * ((bl - r) / delta + 2.f);
+        }
+        else {
+            hue = 60.f * ((r - g) / delta + 4.f);
+        }
     }
+
+    if (hue < 0.f) hue += 360.f;
+    if (hue > 180.f) hue -= 360.f;
+
+    auto applyColor = [&](GJSpriteColor* channel) {
+        if (!channel) return;
+
+        channel->m_colorID = COLOR_ID;
+        channel->m_hsv.h = hue;
+        channel->m_hsv.s = saturation;
+        channel->m_hsv.absoluteSaturation = true;
+        channel->m_hsv.v = mx;
+        channel->m_hsv.absoluteBrightness = true;
+        channel->m_usesHSV = true;
+        channel->m_opacity = std::clamp(color.a, 0.f, 1.f);
+
+        object->m_updateParents = true;
+    };
+
+    applyColor(object->m_baseColor);
+    applyColor(object->m_detailColor);
+
+    object->updateHSVState();
+    object->saveActiveColors();
+
+    object->setOpacity(static_cast<GLubyte>(
+        std::clamp(color.a * 255.f, 0.f, 255.f)
+    ));
 
     dropLastUndo(editor);
     created->addObject(object);
+
     return true;
 }
 
@@ -616,11 +630,14 @@ bool setupPreview(
     g_state.requestedCount = count;
     g_state.removeBackground = removeBackground;
 
-    if (removeBackground) removeBorder(g_state.image);
+    if (removeBackground) {
+        removeBorder(g_state.image);
+    }
 
     buildMesh(g_state.image, count);
 
     auto size = CCDirector::sharedDirector()->getWinSize();
+
     auto world = EditorUI::get()->convertToWorldSpace(
         ccp(size.width * 0.5f, size.height * 0.5f)
     );
@@ -647,7 +664,9 @@ bool setupPreview(
         {left, bottom + height * 0.5}
     }};
 
+    g_state.originalBox = g_state.box;
     g_state.translation = {};
+
     g_state.preview = CCDrawNode::create();
 
     if (!g_state.preview) return false;
@@ -689,6 +708,7 @@ bool isPreviewActive() {
 
 void updatePreview() {
     if (!g_state.active || !g_state.preview) return;
+
     drawMesh(g_state.preview);
 }
 
@@ -737,6 +757,7 @@ bool beginEdit(CCPoint point) {
 
     g_state.selected = selected;
     g_state.last = p;
+
     return true;
 }
 
@@ -748,6 +769,7 @@ void moveEdit(CCPoint point) {
     if (g_state.selected == 8) {
         g_state.translation.x += p.x - g_state.last.x;
         g_state.translation.y += p.y - g_state.last.y;
+
         g_state.last = p;
     }
     else {
@@ -772,37 +794,44 @@ geode::Result<int> applyPreview() {
     auto editor = g_state.editor;
     auto created = CCArray::create();
 
-    if (!created) return Err("Could not allocate the object list.");
-
-    double scale = 300.0 /
-        std::max(g_state.image.width, g_state.image.height);
+    if (!created) {
+        return Err("Could not allocate the object list.");
+    }
 
     for (auto const& triangle : g_state.triangles) {
         Point p[3];
 
         for (int i = 0; i < 3; ++i) {
-            Point original = triangle.p[i];
+            p[i] = imageToEditor(triangle.p[i]);
+        }
 
-            // Координаты изображения переводятся в исходный прямоугольник,
-            // затем проходят через деформирующую рамку.
-            Point local {
-                g_state.box[0].x +
-                    original.x * scale,
-                g_state.box[0].y +
-                    (g_state.image.height - original.y) * scale
-            };
+        // Для объекта 693 первая точка — вершина, остальные две —
+        // основание. Это соответствует базису, применяемому Shape Editor.
+        int top = 0;
 
-            p[i] = transformPoint(local);
-            p[i].x += g_state.translation.x;
-            p[i].y += g_state.translation.y;
+        for (int i = 1; i < 3; ++i) {
+            if (p[i].y > p[top].y) {
+                top = i;
+            }
+        }
+
+        int next = (top + 1) % 3;
+        int last = (top + 2) % 3;
+
+        Point apex = p[top];
+        Point baseA = p[next];
+        Point baseB = p[last];
+
+        if (baseA.x > baseB.x) {
+            std::swap(baseA, baseB);
         }
 
         createTriangle(
             editor,
             created,
-            p[0],
-            p[1],
-            p[2],
+            apex,
+            baseA,
+            baseB,
             triangle.color
         );
     }
@@ -826,6 +855,7 @@ geode::Result<int> applyPreview() {
     }
 
     int count = static_cast<int>(created->count());
+
     cancelPreview();
 
     return Ok(count);
@@ -844,6 +874,8 @@ void cancelPreview() {
 
     g_state.editor = nullptr;
     g_state.translation = {};
+    g_state.box = {};
+    g_state.originalBox = {};
 }
 
 geode::Result<int> importImage(
@@ -875,6 +907,7 @@ bool drawPopupPreview(
     }
 
     Image image;
+
     if (!decodeImage(bytes, image)) return false;
 
     node->clear();
@@ -890,11 +923,10 @@ bool drawPopupPreview(
     float left = (width - drawWidth) * 0.5f;
     float bottom = (height - drawHeight) * 0.5f;
 
-    // Рисуем маленькие цветовые участки изображения,
-    // сохраняя его пропорции в окне предпросмотра.
     for (int y = 0; y < image.height; ++y) {
         for (int x = 0; x < image.width; ++x) {
             Color c = pixel(image, x, y);
+
             if (c.a < 0.03f) continue;
 
             float x0 = left + x * scale;
