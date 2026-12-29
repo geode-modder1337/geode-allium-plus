@@ -1,750 +1,309 @@
-#include "ImageImporter.hpp"
-#include "third_party/stb_image.h"
+
+#include "GeometryBrush.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
-#include <deque>
-#include <random>
-#include <string>
-#include <vector>
 
 using namespace geode::prelude;
 
-namespace image_importer {
+namespace geometry_brush {
 
-namespace {
+    namespace {
 
-constexpr int TRIANGLE_ID = 693;
-constexpr float TRIANGLE_UNIT = 30.f;
-constexpr double PI = 3.14159265358979323846;
+        constexpr int SQUARE_OBJECT_ID = 211;
+        constexpr int CIRCLE_OBJECT_ID = 725;
 
-struct Point {
-    double x = 0.0;
-    double y = 0.0;
+        constexpr float SQUARE_BASE_SIZE = 30.f;
+        constexpr float CIRCLE_BASE_SIZE = 9.f;
 
-    Point operator+(Point const& p) const {
-        return {x + p.x, y + p.y};
-    }
+        constexpr float PI = 3.14159265358979323846f;
 
-    Point operator-(Point const& p) const {
-        return {x - p.x, y - p.y};
-    }
+        float length(cocos2d::CCPoint const& p) {
+            return std::sqrt(p.x * p.x + p.y * p.y);
+        }
 
-    Point operator*(double v) const {
-        return {x * v, y * v};
-    }
+        cocos2d::CCPoint normalize(cocos2d::CCPoint const& p) {
+            float len = length(p);
+            if (len <= 0.0001f) return ccp(0.f, 0.f);
+            return ccp(p.x / len, p.y / len);
+        }
 
-    Point operator/(double v) const {
-        return {x / v, y / v};
-    }
-
-    double dot(Point const& p) const {
-        return x * p.x + y * p.y;
-    }
-
-    double cross(Point const& p) const {
-        return x * p.y - y * p.x;
-    }
-
-    double length() const {
-        return std::sqrt(x * x + y * y);
-    }
-};
-
-struct Color {
-    float r = 0.f;
-    float g = 0.f;
-    float b = 0.f;
-    float a = 1.f;
-};
-
-struct Image {
-    int width = 0;
-    int height = 0;
-    std::vector<std::uint8_t> pixels;
-};
-
-Color readPixel(Image const& image, int x, int y) {
-    x = std::clamp(x, 0, image.width - 1);
-    y = std::clamp(y, 0, image.height - 1);
-
-    std::size_t index =
-        (static_cast<std::size_t>(y) * image.width + x) * 4;
-
-    return {
-        static_cast<float>(image.pixels[index]),
-        static_cast<float>(image.pixels[index + 1]),
-        static_cast<float>(image.pixels[index + 2]),
-        static_cast<float>(image.pixels[index + 3]) / 255.f
-    };
-}
-
-Color sampleColor(Image const& image, Point const& point) {
-    return readPixel(
-        image,
-        static_cast<int>(std::round(point.x)),
-        static_cast<int>(std::round(point.y))
-    );
-}
-
-void removeBorderBackground(Image& image) {
-    if (image.width < 2 || image.height < 2) {
-        return;
-    }
-
-    Color reference = readPixel(image, 0, 0);
-
-    if (reference.a < 0.05f) {
-        return;
-    }
-
-    int width = image.width;
-    int height = image.height;
-
-    std::vector<std::uint8_t> visited(
-        static_cast<std::size_t>(width) * height,
-        0
-    );
-
-    std::deque<int> queue;
-
-    auto enqueue = [&](int x, int y) {
-        if (
-            x < 0 || y < 0 ||
-            x >= width || y >= height
+        float dot(
+            cocos2d::CCPoint const& a,
+            cocos2d::CCPoint const& b
         ) {
-            return;
+            return a.x * b.x + a.y * b.y;
         }
 
-        int index = y * width + x;
-
-        if (visited[index]) {
-            return;
+        float cross(
+            cocos2d::CCPoint const& a,
+            cocos2d::CCPoint const& b
+        ) {
+            return a.x * b.y - a.y * b.x;
         }
 
-        Color color = readPixel(image, x, y);
-
-        if (color.a < 0.05f) {
-            visited[index] = 1;
-            return;
+        cocos2d::CCPoint normalOf(
+            cocos2d::CCPoint const& direction,
+            float halfWidth
+        ) {
+            return ccp(
+                -direction.y * halfWidth,
+                direction.x * halfWidth
+            );
         }
 
-        float dr = color.r - reference.r;
-        float dg = color.g - reference.g;
-        float db = color.b - reference.b;
+        GameObject* createDecorativeObject(
+            LevelEditorLayer* layer,
+            int objectID,
+            cocos2d::CCPoint const& position
+        ) {
+            if (!layer) return nullptr;
 
-        float distance = std::sqrt(
-            dr * dr + dg * dg + db * db
-        );
+            auto object = layer->createObject(
+                objectID,
+                position,
+                false
+            );
 
-        if (distance > 48.f) {
-            return;
+            if (!object) return nullptr;
+
+            // Все части линии будут одним действием Undo.
+            if (layer->m_undoObjects && layer->m_undoObjects->count() > 0) {
+                layer->m_undoObjects->removeLastObject();
+            }
+
+            return object;
         }
 
-        visited[index] = 1;
-        queue.push_back(index);
-    };
+        void createRectangle(
+            LevelEditorLayer* layer,
+            cocos2d::CCPoint const& start,
+            cocos2d::CCPoint const& end,
+            cocos2d::CCPoint const& startOffset,
+            cocos2d::CCPoint const& endOffset,
+            std::vector<GameObject*>& created
+        ) {
+            auto p1 = start + startOffset;
+            auto p2 = start - startOffset;
+            auto p3 = end - endOffset;
+            auto p4 = end + endOffset;
 
-    for (int x = 0; x < width; ++x) {
-        enqueue(x, 0);
-        enqueue(x, height - 1);
+            auto rectangleWidth = length(p2 - p1);
+            auto rectangleHeight = length(p4 - p1);
+
+            if (rectangleWidth < 0.5f || rectangleHeight < 0.5f) {
+                return;
+            }
+
+            auto center = (p1 + p3) / 2.f;
+
+            auto angle = std::atan2(
+                p2.y - p1.y,
+                p2.x - p1.x
+            );
+
+            auto object = createDecorativeObject(
+                layer,
+                SQUARE_OBJECT_ID,
+                center
+            );
+
+            if (!object) return;
+
+            object->setRotation(-angle * 180.f / PI);
+
+            object->updateCustomScaleX(
+                rectangleWidth / SQUARE_BASE_SIZE
+            );
+
+            object->updateCustomScaleY(
+                rectangleHeight / SQUARE_BASE_SIZE
+            );
+
+            created.push_back(object);
+        }
+
+        void createCircle(
+            LevelEditorLayer* layer,
+            cocos2d::CCPoint const& center,
+            float radius,
+            std::vector<GameObject*>& created
+        ) {
+            if (radius <= 0.5f) return;
+
+            auto object = createDecorativeObject(
+                layer,
+                CIRCLE_OBJECT_ID,
+                center
+            );
+
+            if (!object) return;
+
+            float scale = radius * 2.f / CIRCLE_BASE_SIZE;
+
+            object->updateCustomScaleX(scale);
+            object->updateCustomScaleY(scale);
+
+            created.push_back(object);
+        }
+
     }
 
-    for (int y = 0; y < height; ++y) {
-        enqueue(0, y);
-        enqueue(width - 1, y);
-    }
 
-    constexpr int dx[4] = {1, -1, 0, 0};
-    constexpr int dy[4] = {0, 0, 1, -1};
-
-    while (!queue.empty()) {
-        int index = queue.front();
-        queue.pop_front();
-
-        int x = index % width;
-        int y = index / width;
-
-        std::size_t pixel =
-            static_cast<std::size_t>(index) * 4;
-
-        image.pixels[pixel + 3] = 0;
-
-        for (int i = 0; i < 4; ++i) {
-            enqueue(x + dx[i], y + dy[i]);
-        }
-    }
-}
-
-Point toGamePosition(
-    Point const& point,
-    Image const& image,
-    cocos2d::CCPoint center,
-    double scale
-) {
-    return {
-        center.x + (point.x - image.width * 0.5) * scale,
-        center.y + (image.height * 0.5 - point.y) * scale
-    };
-}
-
-void applyObjectColor(GameObject* object, Color const& color) {
-    if (!object) {
-        return;
-    }
-
-    ccColor3B target = {
-        static_cast<GLubyte>(
-            std::clamp(color.r, 0.f, 255.f)
-        ),
-        static_cast<GLubyte>(
-            std::clamp(color.g, 0.f, 255.f)
-        ),
-        static_cast<GLubyte>(
-            std::clamp(color.b, 0.f, 255.f)
-        )
-    };
-
-    // Apply the sampled RGB color directly.
-    // Do not overwrite it afterwards with HSV channel updates.
-    object->updateMainColor(target);
-    object->updateSecondaryColor(target);
-
-    object->setOpacity(
-        static_cast<GLubyte>(
-            std::clamp(color.a * 255.f, 0.f, 255.f)
-        )
-    );
-}
-
-void dropLastUndo(LevelEditorLayer* editorLayer) {
-    if (
-        !editorLayer ||
-        !editorLayer->m_undoObjects
+    void draw(
+        LevelEditorLayer* layer,
+        std::vector<cocos2d::CCPoint> const& inputPoints,
+        float width
     ) {
-        return;
-    }
+        if (!layer || !layer->m_undoObjects) return;
+        if (inputPoints.empty()) return;
 
-    if (editorLayer->m_undoObjects->count() > 0) {
-        editorLayer->m_undoObjects->removeLastObject();
-    }
-}
+        width = std::clamp(width, 3.f, 300.f);
 
-bool createTriangle(
-    LevelEditorLayer* editorLayer,
-    cocos2d::CCArray* created,
-    Point const& a,
-    Point const& b,
-    Point const& c,
-    Image const& image,
-    cocos2d::CCPoint center,
-    double scale,
-    Color const& color
-) {
-    if (!editorLayer || !created) {
-        return false;
-    }
+        const float halfWidth = width * 0.5f;
 
-    if (color.a < 0.08f) {
-        return false;
-    }
+        std::vector<cocos2d::CCPoint> points;
+        points.reserve(inputPoints.size());
 
-    Point p1 = toGamePosition(a, image, center, scale);
-    Point p2 = toGamePosition(b, image, center, scale);
-    Point p3 = toGamePosition(c, image, center, scale);
-
-    Point a30 = p1 / TRIANGLE_UNIT;
-    Point b30 = p2 / TRIANGLE_UNIT;
-    Point c30 = p3 / TRIANGLE_UNIT;
-
-    Point position = (c30 + b30) * 0.5;
-
-    struct Matrix {
-        Point first;
-        Point second;
-
-        Point multiply(Point const& p) const {
-            return {
-                first.x * p.x + second.x * p.y,
-                first.y * p.x + second.y * p.y
-            };
-        }
-    };
-
-    Matrix matrix;
-    matrix.first = b30 - a30;
-    matrix.second = c30 - a30;
-
-    double angle = -PI * 0.5;
-
-    Point rotatedFirst = {
-        std::cos(angle),
-        std::sin(angle)
-    };
-
-    Point rotatedSecond = {
-        -std::sin(angle),
-        std::cos(angle)
-    };
-
-    Point axisX = matrix.multiply(rotatedFirst);
-    Point axisY = matrix.multiply(rotatedSecond);
-
-    auto signedAngle = [](Point const& from, Point const& to) {
-        return std::atan2(
-            from.cross(to),
-            from.dot(to)
-        );
-    };
-
-    double angleX = signedAngle(axisY, {0.0, 1.0});
-    double angleY = signedAngle(axisX, {1.0, 0.0});
-
-    double lengthX = axisX.length();
-    double lengthY = axisY.length();
-
-    if (lengthX < 0.001 || lengthY < 0.001) {
-        return false;
-    }
-
-    auto object = editorLayer->createObject(
-        TRIANGLE_ID,
-        {
-            static_cast<float>(position.x * TRIANGLE_UNIT),
-            static_cast<float>(position.y * TRIANGLE_UNIT)
-        },
-        false
-    );
-
-    if (!object) {
-        return false;
-    }
-
-    object->setRotationX(
-        static_cast<float>(
-            std::fmod(
-                angleX * 180.0 / PI + 360.0,
-                360.0
-            )
-        )
-    );
-
-    object->setRotationY(
-        static_cast<float>(
-            std::fmod(
-                angleY * 180.0 / PI + 360.0,
-                360.0
-            )
-        )
-    );
-
-    object->updateCustomScaleX(
-        static_cast<float>(lengthX)
-    );
-
-    object->updateCustomScaleY(
-        static_cast<float>(lengthY)
-    );
-
-    applyObjectColor(object, color);
-
-    dropLastUndo(editorLayer);
-
-    created->addObject(object);
-
-    return true;
-}
-
-struct Mesh {
-    int columns = 0;
-    int rows = 0;
-    double cellWidth = 0.0;
-    double cellHeight = 0.0;
-
-    std::vector<Point> vertices;
-};
-
-int vertexIndex(Mesh const& mesh, int x, int y) {
-    return y * (mesh.columns + 1) + x;
-}
-
-Mesh createMesh(
-    int width,
-    int height,
-    int triangleCount
-) {
-    Mesh mesh;
-
-    // Each grid cell produces two triangles.
-    // The final cell can be partially used to reach the exact count.
-    double aspect =
-        static_cast<double>(width) /
-        static_cast<double>(height);
-
-    int cells = (triangleCount + 1) / 2;
-
-    mesh.columns = std::max(
-        1,
-        static_cast<int>(
-            std::ceil(std::sqrt(cells * aspect))
-        )
-    );
-
-    mesh.rows = std::max(
-        1,
-        static_cast<int>(
-            std::ceil(
-                static_cast<double>(cells) / mesh.columns
-            )
-        )
-    );
-
-    mesh.cellWidth =
-        static_cast<double>(width) / mesh.columns;
-
-    mesh.cellHeight =
-        static_cast<double>(height) / mesh.rows;
-
-    mesh.vertices.resize(
-        static_cast<std::size_t>(
-            mesh.columns + 1
-        ) * (mesh.rows + 1)
-    );
-
-    std::mt19937 random(0xA57A91u);
-    std::uniform_real_distribution<double> jitter(-0.22, 0.22);
-
-    for (int y = 0; y <= mesh.rows; ++y) {
-        for (int x = 0; x <= mesh.columns; ++x) {
-            double px = x * mesh.cellWidth;
-            double py = y * mesh.cellHeight;
-
-            // Keep the outside boundary fixed.
-            // Interior vertices are displaced to avoid a rigid square grid.
+        // Убираем повторяющиеся точки.
+        for (auto const& point : inputPoints) {
             if (
-                x > 0 && x < mesh.columns &&
-                y > 0 && y < mesh.rows
+                points.empty() ||
+                points.back().getDistance(point) > 0.5f
             ) {
-                px += jitter(random) * mesh.cellWidth;
-                py += jitter(random) * mesh.cellHeight;
+                points.push_back(point);
             }
-
-            mesh.vertices[vertexIndex(mesh, x, y)] = {
-                std::clamp(px, 0.0, static_cast<double>(width)),
-                std::clamp(py, 0.0, static_cast<double>(height))
-            };
         }
-    }
 
-    return mesh;
-}
+        if (points.empty()) return;
 
-Point midpoint(Point const& a, Point const& b) {
-    return {
-        (a.x + b.x) * 0.5,
-        (a.y + b.y) * 0.5
-    };
-}
+        std::vector<GameObject*> created;
 
-Color triangleColor(
-    Image const& image,
-    Point const& a,
-    Point const& b,
-    Point const& c
-) {
-    Point center = {
-        (a.x + b.x + c.x) / 3.0,
-        (a.y + b.y + c.y) / 3.0
-    };
+        // Одиночное касание создаёт декоративный квадрат.
+        if (points.size() == 1) {
+            auto object = createDecorativeObject(
+                layer,
+                SQUARE_OBJECT_ID,
+                points.front()
+            );
 
-    return sampleColor(image, center);
-}
+            if (object) {
+                object->updateCustomScaleX(
+                    width / SQUARE_BASE_SIZE
+                );
 
-int generateMesh(
-    LevelEditorLayer* editorLayer,
-    cocos2d::CCArray* created,
-    Image const& image,
-    cocos2d::CCPoint center,
-    double scale,
-    int triangleCount
-) {
-    Mesh mesh = createMesh(
-        image.width,
-        image.height,
-        triangleCount
-    );
+                object->updateCustomScaleY(
+                    width / SQUARE_BASE_SIZE
+                );
 
-    int generated = 0;
-
-    for (int y = 0; y < mesh.rows; ++y) {
-        for (int x = 0; x < mesh.columns; ++x) {
-            if (generated >= triangleCount) {
-                break;
+                created.push_back(object);
             }
+        }
+        else {
+            const size_t segmentCount = points.size() - 1;
 
-            Point topLeft =
-                mesh.vertices[vertexIndex(mesh, x, y)];
+            std::vector<cocos2d::CCPoint> directions(segmentCount);
+            std::vector<cocos2d::CCPoint> normals(segmentCount);
 
-            Point topRight =
-                mesh.vertices[vertexIndex(mesh, x + 1, y)];
+            for (size_t i = 0; i < segmentCount; ++i) {
+                directions[i] = normalize(points[i + 1] - points[i]);
 
-            Point bottomLeft =
-                mesh.vertices[vertexIndex(mesh, x, y + 1)];
-
-            Point bottomRight =
-                mesh.vertices[vertexIndex(mesh, x + 1, y + 1)];
-
-            // Alternate the diagonal to make the mesh less repetitive.
-            bool alternate = ((x + y) % 2) != 0;
-
-            if (!alternate) {
-                if (generated < triangleCount) {
-                    Color color = triangleColor(
-                        image,
-                        topLeft,
-                        topRight,
-                        bottomRight
-                    );
-
-                    createTriangle(
-                        editorLayer,
-                        created,
-                        topLeft,
-                        topRight,
-                        bottomRight,
-                        image,
-                        center,
-                        scale,
-                        color
-                    );
-
-                    ++generated;
+                if (length(directions[i]) <= 0.0001f) {
+                    continue;
                 }
 
-                if (generated < triangleCount) {
-                    Color color = triangleColor(
-                        image,
-                        topLeft,
-                        bottomRight,
-                        bottomLeft
-                    );
-
-                    createTriangle(
-                        editorLayer,
-                        created,
-                        topLeft,
-                        bottomRight,
-                        bottomLeft,
-                        image,
-                        center,
-                        scale,
-                        color
-                    );
-
-                    ++generated;
-                }
+                normals[i] = normalOf(
+                    directions[i],
+                    halfWidth
+                );
             }
-            else {
-                if (generated < triangleCount) {
-                    Color color = triangleColor(
-                        image,
-                        topLeft,
-                        topRight,
-                        bottomLeft
-                    );
 
-                    createTriangle(
-                        editorLayer,
-                        created,
-                        topLeft,
-                        topRight,
-                        bottomLeft,
-                        image,
-                        center,
-                        scale,
-                        color
-                    );
+            std::vector<cocos2d::CCPoint> startOffsets(segmentCount);
+            std::vector<cocos2d::CCPoint> endOffsets(segmentCount);
 
-                    ++generated;
+            for (size_t i = 0; i < segmentCount; ++i) {
+                startOffsets[i] = normals[i];
+                endOffsets[i] = normals[i];
+            }
+
+            // Плавные повороты соединяются через miter,
+            // резкие — круглыми декоративными объектами.
+            for (size_t i = 1; i + 1 < points.size(); ++i) {
+                auto const& previousDirection = directions[i - 1];
+                auto const& nextDirection = directions[i];
+
+                if (
+                    length(previousDirection) <= 0.0001f ||
+                    length(nextDirection) <= 0.0001f
+                ) {
+                    continue;
                 }
 
-                if (generated < triangleCount) {
-                    Color color = triangleColor(
-                        image,
-                        topRight,
-                        bottomRight,
-                        bottomLeft
+                float turn = std::atan2(
+                    cross(previousDirection, nextDirection),
+                    dot(previousDirection, nextDirection)
+                );
+
+                if (std::abs(turn) <= PI * 0.25f) {
+                    auto miter = normalize(
+                        normals[i - 1] + normals[i]
                     );
 
-                    createTriangle(
-                        editorLayer,
-                        created,
-                        topRight,
-                        bottomRight,
-                        bottomLeft,
-                        image,
-                        center,
-                        scale,
-                        color
-                    );
+                    float denominator =
+                        dot(miter, normals[i]) / halfWidth;
 
-                    ++generated;
+                    if (std::abs(denominator) > 0.25f) {
+                        auto miterOffset =
+                            miter * (halfWidth / denominator);
+
+                        if (length(miterOffset) <= halfWidth * 4.f) {
+                            endOffsets[i - 1] = miterOffset;
+                            startOffsets[i] = miterOffset;
+                            continue;
+                        }
+                    }
                 }
+
+                createCircle(
+                    layer,
+                    points[i],
+                    halfWidth,
+                    created
+                );
+            }
+
+            for (size_t i = 0; i < segmentCount; ++i) {
+                if (length(directions[i]) <= 0.0001f) continue;
+
+                createRectangle(
+                    layer,
+                    points[i],
+                    points[i + 1],
+                    startOffsets[i],
+                    endOffsets[i],
+                    created
+                );
             }
         }
 
-        if (generated >= triangleCount) {
-            break;
+        if (created.empty()) return;
+
+        auto objects = CCArray::create();
+
+        for (auto object : created) {
+            if (object) {
+                objects->addObject(object);
+            }
+        }
+
+        if (objects->count() > 0) {
+            layer->m_undoObjects->addObject(
+                UndoObject::createWithArray(
+                    objects,
+                    UndoCommand::Paste
+                )
+            );
         }
     }
 
-    return generated;
 }
-
-} // namespace
-
-geode::Result<int> importImage(
-    LevelEditorLayer* editorLayer,
-    std::vector<std::uint8_t> const& bytes,
-    int triangleCount,
-    bool removeBackground
-) {
-    if (!editorLayer || !editorLayer->m_objectLayer) {
-        return Err("The level editor is not ready.");
-    }
-
-    if (bytes.empty()) {
-        return Err("The selected image is empty.");
-    }
-
-    if (bytes.size() > 64ull * 1024ull * 1024ull) {
-        return Err("The image is too large. Maximum size is 64 MB.");
-    }
-
-    triangleCount = std::clamp(
-        triangleCount,
-        500,
-        24000
-    );
-
-    triangleCount =
-        500 + ((triangleCount - 500) / 5) * 5;
-
-    int sourceWidth = 0;
-    int sourceHeight = 0;
-    int components = 0;
-
-    stbi_uc* decoded = stbi_load_from_memory(
-        bytes.data(),
-        static_cast<int>(bytes.size()),
-        &sourceWidth,
-        &sourceHeight,
-        &components,
-        4
-    );
-
-    if (!decoded) {
-        std::string reason = stbi_failure_reason()
-            ? stbi_failure_reason()
-            : "Unknown decoder error";
-
-        return Err(
-            "Could not decode the image: " + reason
-        );
-    }
-
-    struct ImageGuard {
-        stbi_uc* data;
-
-        ~ImageGuard() {
-            if (data) {
-                stbi_image_free(data);
-            }
-        }
-    } guard{decoded};
-
-    if (
-        sourceWidth <= 0 ||
-        sourceHeight <= 0 ||
-        sourceWidth > 4096 ||
-        sourceHeight > 4096
-    ) {
-        return Err("Unsupported image dimensions.");
-    }
-
-    Image image;
-    image.width = sourceWidth;
-    image.height = sourceHeight;
-
-    image.pixels.assign(
-        decoded,
-        decoded +
-            static_cast<std::size_t>(sourceWidth) *
-            sourceHeight * 4
-    );
-
-    if (removeBackground) {
-        removeBorderBackground(image);
-    }
-
-    auto created = CCArray::create();
-
-    if (!created) {
-        return Err("Could not allocate the object list.");
-    }
-
-    cocos2d::CCSize screen =
-        CCDirector::sharedDirector()->getWinSize();
-
-    cocos2d::CCPoint screenCenter = {
-        screen.width * 0.5f,
-        screen.height * 0.5f
-    };
-
-    cocos2d::CCPoint center =
-        editorLayer->m_objectLayer->convertToNodeSpace(
-            screenCenter
-        );
-
-    constexpr double IMAGE_WIDTH_UNITS = 300.0;
-
-    double scale =
-        IMAGE_WIDTH_UNITS /
-        static_cast<double>(
-            std::max(image.width, image.height)
-        );
-
-    int generated = generateMesh(
-        editorLayer,
-        created,
-        image,
-        center,
-        scale,
-        triangleCount
-    );
-
-    if (created->count() == 0) {
-        return Err("No visible image triangles were generated.");
-    }
-
-    if (editorLayer->m_undoObjects) {
-        if (
-            auto undo = UndoObject::createWithArray(
-                created,
-                UndoCommand::Paste
-            )
-        ) {
-            editorLayer->m_undoObjects->addObject(undo);
-        }
-    }
-
-    if (auto editorUI = EditorUI::get()) {
-        editorUI->deselectAll();
-        editorUI->selectObjects(created, false);
-    }
-
-    return Ok(generated);
-}
-
-} // namespace image_importer
