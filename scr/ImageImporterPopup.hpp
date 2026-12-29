@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <Geode/Geode.hpp>
@@ -12,10 +11,10 @@ protected:
     std::vector<std::uint8_t> m_imageBytes;
 
     cocos2d::CCLabelBMFont* m_status = nullptr;
-    cocos2d::CCLabelBMFont* m_detailLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_countLabel = nullptr;
     cocos2d::CCLabelBMFont* m_backgroundLabel = nullptr;
 
-    int m_detail = 96;
+    int m_triangleCount = 500;
     bool m_removeBackground = false;
 
     bool init(std::vector<std::uint8_t> bytes);
