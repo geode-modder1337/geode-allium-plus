@@ -1,3 +1,4 @@
+
 #include "ImageImporterPopup.hpp"
 
 #include "ImageImporter.hpp"
@@ -41,7 +42,9 @@ void ImageImporterPopup::addButton(
     auto button = geode::cocos::CCMenuItemExt::createSpriteExtra(
         sprite,
         [callback](CCMenuItemSpriteExtra*) {
-            callback();
+            if (callback) {
+                callback();
+            }
         }
     );
 
@@ -50,11 +53,20 @@ void ImageImporterPopup::addButton(
 }
 
 void ImageImporterPopup::updateSettingsLabels() {
-    if (m_detailLabel) {
-        m_detailLabel->setString(
+    m_triangleCount = std::clamp(
+        m_triangleCount,
+        500,
+        24000
+    );
+
+    m_triangleCount =
+        500 + ((m_triangleCount - 500) / 5) * 5;
+
+    if (m_countLabel) {
+        m_countLabel->setString(
             fmt::format(
-                "DETAIL: {}",
-                m_detail
+                "TRIANGLES: {}",
+                m_triangleCount
             ).c_str()
         );
     }
@@ -169,7 +181,7 @@ void ImageImporterPopup::importSelectedImage() {
     auto result = image_importer::importImage(
         editorUI->m_editorLayer,
         m_imageBytes,
-        m_detail,
+        m_triangleCount,
         m_removeBackground
     );
 
@@ -228,33 +240,69 @@ bool ImageImporterPopup::init(
         }
     );
 
-    m_detailLabel = CCLabelBMFont::create(
-        "DETAIL: 96",
+    m_countLabel = CCLabelBMFont::create(
+        "TRIANGLES: 500",
         "bigFont.fnt"
     );
 
-    if (m_detailLabel) {
-        m_detailLabel->setScale(0.31f);
-        m_detailLabel->setPosition({170.f, 105.f});
-        m_mainLayer->addChild(m_detailLabel);
+    if (m_countLabel) {
+        m_countLabel->setScale(0.31f);
+        m_countLabel->setPosition({170.f, 105.f});
+        m_mainLayer->addChild(m_countLabel);
     }
 
     addButton(
-        "-",
-        75.f,
+        "-500",
+        65.f,
         105.f,
         [this]() {
-            m_detail = std::max(48, m_detail - 16);
+            m_triangleCount = std::max(
+                500,
+                m_triangleCount - 500
+            );
+
             updateSettingsLabels();
         }
     );
 
     addButton(
-        "+",
-        265.f,
+        "-5",
+        115.f,
         105.f,
         [this]() {
-            m_detail = std::min(160, m_detail + 16);
+            m_triangleCount = std::max(
+                500,
+                m_triangleCount - 5
+            );
+
+            updateSettingsLabels();
+        }
+    );
+
+    addButton(
+        "+5",
+        225.f,
+        105.f,
+        [this]() {
+            m_triangleCount = std::min(
+                24000,
+                m_triangleCount + 5
+            );
+
+            updateSettingsLabels();
+        }
+    );
+
+    addButton(
+        "+500",
+        275.f,
+        105.f,
+        [this]() {
+            m_triangleCount = std::min(
+                24000,
+                m_triangleCount + 500
+            );
+
             updateSettingsLabels();
         }
     );
