@@ -6,6 +6,9 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <numeric>
+#include <queue>
+#include <utility>
 #include <vector>
 
 using namespace geode::prelude;
@@ -224,98 +227,466 @@ void removeBorder(Image& image) {
     }
 }
 
-Color averageColor(Image const& image, Point a, Point b, Point c) {
-    int x = static_cast<int>((a.x + b.x + c.x) / 3.0);
-    int y = static_cast<int>((a.y + b.y + c.y) / 3.0);
-    return pixel(image, x, y);
+Color averageTriangleColor(
+    Image const& image,
+    Point const& a,
+    Point const& b,
+    Point const& c
+) {
+    int minX = std::clamp(
+        static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))),
+        0,
+        image.width - 1
+    );
+
+    int maxX = std::clamp(
+        static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))) - 1,
+        0,
+        image.width - 1
+    );
+
+    int minY = std::clamp(
+        static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))),
+        0,
+        image.height - 1
+    );
+
+    int maxY = std::clamp(
+        static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))) - 1,
+        0,
+        image.height - 1
+    );
+
+    auto cross = [](Point const& p1, Point const& p2, Point const& p) {
+        return (p2.x - p1.x) * (p.y - p1.y)
+             - (p2.y - p1.y) * (p.x - p1.x);
+    };
+
+    double signedArea = cross(a, b, c);
+
+    if (std::abs(signedArea) < 0.000001) {
+        return pixel(
+            image,
+            static_cast<int>((a.x + b.x + c.x) / 3.0),
+            static_cast<int>((a.y + b.y + c.y) / 3.0)
+        );
+    }
+
+    double sumR = 0.0;
+    double sumG = 0.0;
+    double sumB = 0.0;
+    double sumA = 0.0;
+    int samples = 0;
+
+    for (int y = minY; y <= maxY; ++y) {
+        for (int x = minX; x <= maxX; ++x) {
+            Point sample{x + 0.5, y + 0.5};
+
+            double c1 = cross(a, b, sample);
+            double c2 = cross(b, c, sample);
+            double c3 = cross(c, a, sample);
+
+            bool inside = signedArea > 0.0
+                ? (c1 >= -0.0001 && c2 >= -0.0001 && c3 >= -0.0001)
+                : (c1 <= 0.0001 && c2 <= 0.0001 && c3 <= 0.0001);
+
+            if (!inside) continue;
+
+            Color color = pixel(image, x, y);
+
+            sumR += color.r;
+            sumG += color.g;
+            sumB += color.b;
+            sumA += color.a;
+
+            ++samples;
+        }
+    }
+
+    if (samples == 0) {
+        return pixel(
+            image,
+            static_cast<int>((a.x + b.x + c.x) / 3.0),
+            static_cast<int>((a.y + b.y + c.y) / 3.0)
+        );
+    }
+
+    double inv = 1.0 / samples;
+
+    return {
+        static_cast<float>(sumR * inv),
+        static_cast<float>(sumG * inv),
+        static_cast<float>(sumB * inv),
+        static_cast<float>(sumA * inv)
+    };
 }
+
+double colorDistance(Color const& a, Color const& b) {
+    double dr = a.r - b.r;
+    double dg = a.g - b.g;
+    double db = a.b - b.b;
+    double da = (a.a - b.a) * 255.0;
+
+    return std::sqrt(
+        dr * dr + dg * dg + db * db + da * da * 2.0
+    );
+}
+
+struct AdaptiveRegion {
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;
+    int y1 = 0;
+
+    double score = 0.0;
+    int splitAt = 0;
+    bool splitX = true;
+    bool active = true;
+};
 
 void buildMesh(Image const& image, int requested) {
     g_state.triangles.clear();
 
-    int cells = std::max(1, requested / 2);
+    if (image.width <= 0 || image.height <= 0) return;
 
-    double aspect =
-        static_cast<double>(image.width) / image.height;
+    requested = std::max(2, requested);
+    const int maxRegions = std::max(1, requested / 2);
 
-    int columns = std::max(
-        2,
-        static_cast<int>(std::ceil(std::sqrt(cells * aspect)))
-    );
+    std::vector<AdaptiveRegion> regions;
+    regions.reserve(static_cast<std::size_t>(maxRegions) * 2);
 
-    int rows = std::max(
-        2,
-        static_cast<int>(std::ceil(
-            static_cast<double>(cells) / (columns - 1)
-        )) + 1
-    );
+    auto analyze = [&](AdaptiveRegion& region) {
+        const int width = region.x1 - region.x0;
+        const int height = region.y1 - region.y0;
 
-    std::vector<Point> vertices(
-        static_cast<std::size_t>(columns) * rows
-    );
+        if (width <= 0 || height <= 0) {
+            region.score = 0.0;
+            return;
+        }
 
-    auto index = [columns](int x, int y) {
-        return static_cast<std::size_t>(y) * columns + x;
+        double sumR = 0.0;
+        double sumG = 0.0;
+        double sumB = 0.0;
+        double sumA = 0.0;
+
+        double sumR2 = 0.0;
+        double sumG2 = 0.0;
+        double sumB2 = 0.0;
+        double sumA2 = 0.0;
+
+        std::vector<double> verticalEdges(
+            static_cast<std::size_t>(std::max(0, width - 1)),
+            0.0
+        );
+
+        std::vector<double> horizontalEdges(
+            static_cast<std::size_t>(std::max(0, height - 1)),
+            0.0
+        );
+
+        double maxGradient = 0.0;
+        int samples = 0;
+
+        for (int y = region.y0; y < region.y1; ++y) {
+            for (int x = region.x0; x < region.x1; ++x) {
+                Color c = pixel(image, x, y);
+
+                sumR += c.r;
+                sumG += c.g;
+                sumB += c.b;
+                sumA += c.a * 255.0;
+
+                sumR2 += c.r * c.r;
+                sumG2 += c.g * c.g;
+                sumB2 += c.b * c.b;
+                sumA2 += c.a * c.a * 65025.0;
+
+                ++samples;
+
+                if (x + 1 < region.x1) {
+                    double d = colorDistance(
+                        c,
+                        pixel(image, x + 1, y)
+                    );
+
+                    verticalEdges[x - region.x0] += d;
+                    maxGradient = std::max(maxGradient, d);
+                }
+
+                if (y + 1 < region.y1) {
+                    double d = colorDistance(
+                        c,
+                        pixel(image, x, y + 1)
+                    );
+
+                    horizontalEdges[y - region.y0] += d;
+                    maxGradient = std::max(maxGradient, d);
+                }
+            }
+        }
+
+        if (samples <= 0) {
+            region.score = 0.0;
+            return;
+        }
+
+        const double inv = 1.0 / samples;
+
+        const double meanR = sumR * inv;
+        const double meanG = sumG * inv;
+        const double meanB = sumB * inv;
+        const double meanA = sumA * inv;
+
+        const double varianceR = std::max(
+            0.0,
+            sumR2 * inv - meanR * meanR
+        );
+
+        const double varianceG = std::max(
+            0.0,
+            sumG2 * inv - meanG * meanG
+        );
+
+        const double varianceB = std::max(
+            0.0,
+            sumB2 * inv - meanB * meanB
+        );
+
+        const double varianceA = std::max(
+            0.0,
+            sumA2 * inv - meanA * meanA
+        );
+
+        const double colorVariation = std::sqrt(
+            (varianceR + varianceG + varianceB) / 3.0
+        );
+
+        const double alphaVariation = std::sqrt(varianceA);
+
+        double strongestVertical = -1.0;
+        double strongestHorizontal = -1.0;
+
+        int verticalCut = region.x0 + width / 2;
+        int horizontalCut = region.y0 + height / 2;
+
+        for (int i = 0; i < static_cast<int>(verticalEdges.size()); ++i) {
+            double value = verticalEdges[i];
+
+            if (value > strongestVertical) {
+                strongestVertical = value;
+                verticalCut = region.x0 + i + 1;
+            }
+        }
+
+        for (int i = 0; i < static_cast<int>(horizontalEdges.size()); ++i) {
+            double value = horizontalEdges[i];
+
+            if (value > strongestHorizontal) {
+                strongestHorizontal = value;
+                horizontalCut = region.y0 + i + 1;
+            }
+        }
+
+        // Нормализуем силу границ, чтобы пропорции изображения
+        // не влияли на выбор направления разбиения.
+        double verticalStrength = height > 0
+            ? strongestVertical / height
+            : 0.0;
+
+        double horizontalStrength = width > 0
+            ? strongestHorizontal / width
+            : 0.0;
+
+        region.splitX = verticalStrength >= horizontalStrength;
+
+        if (width < 2) region.splitX = false;
+        if (height < 2) region.splitX = true;
+
+        if (region.splitX) {
+            region.splitAt = std::clamp(
+                verticalCut,
+                region.x0 + 1,
+                region.x1 - 1
+            );
+        }
+        else {
+            region.splitAt = std::clamp(
+                horizontalCut,
+                region.y0 + 1,
+                region.y1 - 1
+            );
+        }
+
+        double averageVertical = width > 1
+            ? std::accumulate(
+                verticalEdges.begin(),
+                verticalEdges.end(),
+                0.0
+            ) / ((width - 1) * height)
+            : 0.0;
+
+        double averageHorizontal = height > 1
+            ? std::accumulate(
+                horizontalEdges.begin(),
+                horizontalEdges.end(),
+                0.0
+            ) / ((height - 1) * width)
+            : 0.0;
+
+        region.score =
+            colorVariation +
+            alphaVariation * 1.8 +
+            std::max(averageVertical, averageHorizontal) * 0.45 +
+            maxGradient * 0.12;
     };
 
-    for (int y = 0; y < rows; ++y) {
-        for (int x = 0; x < columns; ++x) {
-            double px =
-                static_cast<double>(x) * image.width / (columns - 1);
+    AdaptiveRegion root;
+    root.x0 = 0;
+    root.y0 = 0;
+    root.x1 = image.width;
+    root.y1 = image.height;
 
-            double py =
-                static_cast<double>(y) * image.height / (rows - 1);
+    analyze(root);
+    regions.push_back(root);
 
-            if (
-                x > 0 && x < columns - 1 &&
-                y > 0 && y < rows - 1
-            ) {
-                double seed = std::sin(x * 127.1 + y * 311.7);
-                double seed2 = std::cos(x * 269.5 + y * 183.3);
+    // Сначала разбиваем наиболее сложные участки.
+    // Ползунок задаёт максимальный бюджет полигонов.
+    std::priority_queue<std::pair<double, std::size_t>> pending;
 
-                px += seed * image.width / columns * 0.22;
-                py += seed2 * image.height / rows * 0.22;
-            }
+    constexpr double DETAIL_THRESHOLD = 13.0;
 
-            vertices[index(x, y)] = {
-                std::clamp(px, 0.0, static_cast<double>(image.width)),
-                std::clamp(py, 0.0, static_cast<double>(image.height))
-            };
-        }
+    if (root.score > DETAIL_THRESHOLD) {
+        pending.push({root.score, 0});
     }
 
-    for (int y = 0; y < rows - 1; ++y) {
-        for (int x = 0; x < columns - 1; ++x) {
-            Point tl = vertices[index(x, y)];
-            Point tr = vertices[index(x + 1, y)];
-            Point bl = vertices[index(x, y + 1)];
-            Point br = vertices[index(x + 1, y + 1)];
+    int activeRegions = 1;
 
-            Triangle a;
-            Triangle b;
+    while (!pending.empty() && activeRegions < maxRegions) {
+        auto item = pending.top();
+        pending.pop();
 
-            if ((x + y) % 2 == 0) {
-                a.p = {tl, tr, br};
-                b.p = {tl, br, bl};
-            }
-            else {
-                a.p = {tl, tr, bl};
-                b.p = {tr, br, bl};
-            }
+        const std::size_t index = item.second;
 
-            a.color = averageColor(image, a.p[0], a.p[1], a.p[2]);
-            b.color = averageColor(image, b.p[0], b.p[1], b.p[2]);
+        if (index >= regions.size()) continue;
+        if (!regions[index].active) continue;
+        if (item.first <= DETAIL_THRESHOLD) continue;
 
-            g_state.triangles.push_back(a);
-            g_state.triangles.push_back(b);
+        AdaptiveRegion parent = regions[index];
+        int cut = parent.splitAt;
+
+        AdaptiveRegion first;
+        AdaptiveRegion second;
+
+        if (parent.splitX) {
+            if (cut <= parent.x0 || cut >= parent.x1) continue;
+
+            first.x0 = parent.x0;
+            first.y0 = parent.y0;
+            first.x1 = cut;
+            first.y1 = parent.y1;
+
+            second.x0 = cut;
+            second.y0 = parent.y0;
+            second.x1 = parent.x1;
+            second.y1 = parent.y1;
         }
+        else {
+            if (cut <= parent.y0 || cut >= parent.y1) continue;
+
+            first.x0 = parent.x0;
+            first.y0 = parent.y0;
+            first.x1 = parent.x1;
+            first.y1 = cut;
+
+            second.x0 = parent.x0;
+            second.y0 = cut;
+            second.x1 = parent.x1;
+            second.y1 = parent.y1;
+        }
+
+        analyze(first);
+        analyze(second);
+
+        regions[index].active = false;
+
+        const std::size_t firstIndex = regions.size();
+        regions.push_back(first);
+
+        const std::size_t secondIndex = regions.size();
+        regions.push_back(second);
+
+        if (first.score > DETAIL_THRESHOLD) {
+            pending.push({first.score, firstIndex});
+        }
+
+        if (second.score > DETAIL_THRESHOLD) {
+            pending.push({second.score, secondIndex});
+        }
+
+        ++activeRegions;
     }
 
-    if (
-        g_state.triangles.size() >
-        static_cast<std::size_t>(requested)
-    ) {
-        g_state.triangles.resize(requested);
+    // Каждый конечный участок превращается в два крупных треугольника.
+    // Однотонные области остаются простыми, сложные получают больше деталей.
+    for (auto const& region : regions) {
+        if (!region.active) continue;
+
+        Point tl{
+            static_cast<double>(region.x0),
+            static_cast<double>(region.y0)
+        };
+
+        Point tr{
+            static_cast<double>(region.x1),
+            static_cast<double>(region.y0)
+        };
+
+        Point bl{
+            static_cast<double>(region.x0),
+            static_cast<double>(region.y1)
+        };
+
+        Point br{
+            static_cast<double>(region.x1),
+            static_cast<double>(region.y1)
+        };
+
+        Color cTL = pixel(image, region.x0, region.y0);
+        Color cTR = pixel(image, region.x1 - 1, region.y0);
+        Color cBL = pixel(image, region.x0, region.y1 - 1);
+        Color cBR = pixel(image, region.x1 - 1, region.y1 - 1);
+
+        bool useTLBR =
+            colorDistance(cTL, cBR) <= colorDistance(cTR, cBL);
+
+        Triangle first;
+        Triangle second;
+
+        if (useTLBR) {
+            first.p = {tl, tr, br};
+            second.p = {tl, br, bl};
+        }
+        else {
+            first.p = {tl, tr, bl};
+            second.p = {tr, br, bl};
+        }
+
+        first.color = averageTriangleColor(
+            image,
+            first.p[0],
+            first.p[1],
+            first.p[2]
+        );
+
+        second.color = averageTriangleColor(
+            image,
+            second.p[0],
+            second.p[1],
+            second.p[2]
+        );
+
+        g_state.triangles.push_back(first);
+        g_state.triangles.push_back(second);
     }
 }
 
@@ -362,10 +733,13 @@ Point transformPoint(Point const& p) {
     Point mids[4] = {
         {(g_state.box[0].x + g_state.box[1].x) * 0.5,
          (g_state.box[0].y + g_state.box[1].y) * 0.5},
+
         {(g_state.box[1].x + g_state.box[2].x) * 0.5,
          (g_state.box[1].y + g_state.box[2].y) * 0.5},
+
         {(g_state.box[2].x + g_state.box[3].x) * 0.5,
          (g_state.box[2].y + g_state.box[3].y) * 0.5},
+
         {(g_state.box[3].x + g_state.box[0].x) * 0.5,
          (g_state.box[3].y + g_state.box[0].y) * 0.5}
     };
@@ -515,8 +889,6 @@ bool createTriangle(
     constexpr double PI = 3.14159265358979323846;
     constexpr double OBJECT_SCALE = 30.0;
 
-    // Объект 693 использует ту же систему базисных векторов,
-    // что и генератор треугольников Shape Editor.
     Point const& p1 = a;
     Point const& p2 = b;
     Point const& p3 = c;
@@ -805,8 +1177,6 @@ geode::Result<int> applyPreview() {
             p[i] = imageToEditor(triangle.p[i]);
         }
 
-        // Для объекта 693 первая точка — вершина, остальные две —
-        // основание. Это соответствует базису, применяемому Shape Editor.
         int top = 0;
 
         for (int i = 1; i < 3; ++i) {
