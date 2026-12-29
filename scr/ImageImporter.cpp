@@ -1,13 +1,10 @@
-
 #include "ImageImporter.hpp"
-
 #include "third_party/stb_image.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <deque>
 #include <limits>
 #include <vector>
 
@@ -19,8 +16,7 @@ namespace {
 
 constexpr int TRIANGLE_ID = 693;
 constexpr int COLOR_ID = 999;
-constexpr float TRIANGLE_UNIT = 30.f;
-constexpr int MAX_LEAVES = 12000;
+constexpr float HANDLE_RADIUS = 13.f;
 
 struct Point {
     double x = 0.0;
@@ -37,28 +33,6 @@ struct Point {
     Point operator*(double v) const {
         return {x * v, y * v};
     }
-
-    Point operator/(double v) const {
-        return {x / v, y / v};
-    }
-
-    double dot(Point const& p) const {
-        return x * p.x + y * p.y;
-    }
-
-    double cross(Point const& p) const {
-        return x * p.y - y * p.x;
-    }
-
-    double length() const {
-        return std::sqrt(x * x + y * y);
-    }
-};
-
-struct Image {
-    int width = 0;
-    int height = 0;
-    std::vector<std::uint8_t> pixels;
 };
 
 struct Color {
@@ -68,704 +42,809 @@ struct Color {
     float a = 1.f;
 };
 
-struct HSV {
-    float h = 0.f;
-    float s = 0.f;
-    float v = 0.f;
-};
-
-struct Rect {
-    int x0 = 0;
-    int y0 = 0;
-    int x1 = 0;
-    int y1 = 0;
-};
-
-struct Stats {
+struct Triangle {
+    std::array<Point, 3> p;
     Color color;
-    double variance = 0.0;
 };
 
-HSV rgbToHSV(Color const& color) {
-    float r = color.r / 255.f;
-    float g = color.g / 255.f;
-    float b = color.b / 255.f;
+struct Image {
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> pixels;
+};
 
-    float maximum = std::max({r, g, b});
-    float minimum = std::min({r, g, b});
-    float delta = maximum - minimum;
+struct State {
+    bool active = false;
+    int selected = -1;
+    Point last;
 
-    HSV result;
-    result.v = maximum;
+    Image image;
+    std::vector<Triangle> triangles;
 
-    if (maximum > 0.0001f) {
-        result.s = delta / maximum;
-    }
+    std::array<Point, 8> box{};
+    Point translation{};
 
-    if (delta > 0.0001f) {
-        if (maximum == r) {
-            result.h = 60.f * std::fmod((g - b) / delta, 6.f);
-        }
-        else if (maximum == g) {
-            result.h = 60.f * ((b - r) / delta + 2.f);
-        }
-        else {
-            result.h = 60.f * ((r - g) / delta + 4.f);
-        }
-    }
+    CCDrawNode* preview = nullptr;
+    LevelEditorLayer* editor = nullptr;
 
-    if (result.h < 0.f) {
-        result.h += 360.f;
-    }
+    int requestedCount = 500;
+    bool removeBackground = false;
+};
 
-    return result;
-}
+State g_state;
 
-Color readPixel(Image const& image, int x, int y) {
+Color pixel(Image const& image, int x, int y) {
     x = std::clamp(x, 0, image.width - 1);
     y = std::clamp(y, 0, image.height - 1);
 
-    std::size_t index =
+    std::size_t i =
         (static_cast<std::size_t>(y) * image.width + x) * 4;
 
     return {
-        static_cast<float>(image.pixels[index]),
-        static_cast<float>(image.pixels[index + 1]),
-        static_cast<float>(image.pixels[index + 2]),
-        static_cast<float>(image.pixels[index + 3]) / 255.f
+        static_cast<float>(image.pixels[i]),
+        static_cast<float>(image.pixels[i + 1]),
+        static_cast<float>(image.pixels[i + 2]),
+        static_cast<float>(image.pixels[i + 3]) / 255.f
     };
 }
 
-Image resizeImage(Image const& source, int maxDimension) {
-    Image result;
+bool decodeImage(
+    std::vector<std::uint8_t> const& bytes,
+    Image& image
+) {
+    if (bytes.empty() || bytes.size() > 64ull * 1024ull * 1024ull) {
+        return false;
+    }
 
-    if (source.width <= 0 || source.height <= 0) {
-        return result;
+    int width = 0;
+    int height = 0;
+    int components = 0;
+
+    auto decoded = stbi_load_from_memory(
+        bytes.data(),
+        static_cast<int>(bytes.size()),
+        &width,
+        &height,
+        &components,
+        4
+    );
+
+    if (!decoded) return false;
+
+    if (
+        width <= 0 || height <= 0 ||
+        width > 4096 || height > 4096
+    ) {
+        stbi_image_free(decoded);
+        return false;
     }
 
     double scale = std::min(
         1.0,
-        static_cast<double>(maxDimension) /
-            static_cast<double>(std::max(source.width, source.height))
+        180.0 / static_cast<double>(std::max(width, height))
     );
 
-    result.width = std::max(
-        1,
-        static_cast<int>(std::round(source.width * scale))
+    image.width = std::max(1, static_cast<int>(width * scale));
+    image.height = std::max(1, static_cast<int>(height * scale));
+
+    image.pixels.resize(
+        static_cast<std::size_t>(image.width) *
+        image.height * 4
     );
 
-    result.height = std::max(
-        1,
-        static_cast<int>(std::round(source.height * scale))
-    );
-
-    result.pixels.resize(
-        static_cast<std::size_t>(result.width) *
-        result.height * 4
-    );
-
-    for (int y = 0; y < result.height; ++y) {
-        for (int x = 0; x < result.width; ++x) {
-            double sourceX =
-                (static_cast<double>(x) + 0.5) *
-                source.width / result.width;
-
-            double sourceY =
-                (static_cast<double>(y) + 0.5) *
-                source.height / result.height;
-
+    for (int y = 0; y < image.height; ++y) {
+        for (int x = 0; x < image.width; ++x) {
             int sx = std::clamp(
-                static_cast<int>(sourceX),
+                static_cast<int>((x + 0.5) * width / image.width),
                 0,
-                source.width - 1
+                width - 1
             );
 
             int sy = std::clamp(
-                static_cast<int>(sourceY),
+                static_cast<int>((y + 0.5) * height / image.height),
                 0,
-                source.height - 1
+                height - 1
             );
 
-            Color color = readPixel(source, sx, sy);
+            std::size_t src =
+                (static_cast<std::size_t>(sy) * width + sx) * 4;
 
-            std::size_t index =
-                (static_cast<std::size_t>(y) * result.width + x) * 4;
+            std::size_t dst =
+                (static_cast<std::size_t>(y) * image.width + x) * 4;
 
-            result.pixels[index] =
-                static_cast<std::uint8_t>(color.r);
-
-            result.pixels[index + 1] =
-                static_cast<std::uint8_t>(color.g);
-
-            result.pixels[index + 2] =
-                static_cast<std::uint8_t>(color.b);
-
-            result.pixels[index + 3] =
-                static_cast<std::uint8_t>(color.a * 255.f);
+            for (int c = 0; c < 4; ++c) {
+                image.pixels[dst + c] = decoded[src + c];
+            }
         }
     }
 
-    return result;
+    stbi_image_free(decoded);
+    return true;
 }
 
-void removeBorderBackground(Image& image) {
-    if (image.width < 2 || image.height < 2) {
-        return;
-    }
-
-    Color reference = readPixel(image, 0, 0);
-
-    if (reference.a < 0.05f) {
-        return;
-    }
-
-    int width = image.width;
-    int height = image.height;
-
-    std::vector<std::uint8_t> visited(
-        static_cast<std::size_t>(width) * height,
-        0
-    );
-
-    std::deque<int> queue;
-
-    auto enqueue = [&](int x, int y) {
-        if (
-            x < 0 || y < 0 ||
-            x >= width || y >= height
-        ) {
-            return;
-        }
-
-        int index = y * width + x;
-
-        if (visited[index]) {
-            return;
-        }
-
-        Color color = readPixel(image, x, y);
-
-        if (color.a < 0.05f) {
-            visited[index] = 1;
-            return;
-        }
-
-        float dr = color.r - reference.r;
-        float dg = color.g - reference.g;
-        float db = color.b - reference.b;
-
-        float distance =
-            std::sqrt(dr * dr + dg * dg + db * db);
-
-        if (distance > 48.f) {
-            return;
-        }
-
-        visited[index] = 1;
-        queue.push_back(index);
-    };
-
-    for (int x = 0; x < width; ++x) {
-        enqueue(x, 0);
-        enqueue(x, height - 1);
-    }
-
-    for (int y = 0; y < height; ++y) {
-        enqueue(0, y);
-        enqueue(width - 1, y);
-    }
-
-    constexpr int dx[4] = {1, -1, 0, 0};
-    constexpr int dy[4] = {0, 0, 1, -1};
-
-    while (!queue.empty()) {
-        int index = queue.front();
-        queue.pop_front();
-
-        int x = index % width;
-        int y = index / width;
-
-        std::size_t pixel =
-            static_cast<std::size_t>(index) * 4;
-
-        image.pixels[pixel + 3] = 0;
-
-        for (int i = 0; i < 4; ++i) {
-            enqueue(x + dx[i], y + dy[i]);
-        }
-    }
-}
-
-Stats calculateStats(Image const& image, Rect const& rect) {
-    Stats result;
-
-    double r = 0.0;
-    double g = 0.0;
-    double b = 0.0;
-    double a = 0.0;
-
-    int count = 0;
-
-    for (int y = rect.y0; y < rect.y1; ++y) {
-        for (int x = rect.x0; x < rect.x1; ++x) {
-            Color color = readPixel(image, x, y);
-
-            r += color.r;
-            g += color.g;
-            b += color.b;
-            a += color.a;
-
-            ++count;
-        }
-    }
-
-    if (count <= 0) {
-        return result;
-    }
-
-    r /= count;
-    g /= count;
-    b /= count;
-    a /= count;
-
-    result.color = {
-        static_cast<float>(r),
-        static_cast<float>(g),
-        static_cast<float>(b),
-        static_cast<float>(a)
-    };
-
-    double variance = 0.0;
-
-    for (int y = rect.y0; y < rect.y1; ++y) {
-        for (int x = rect.x0; x < rect.x1; ++x) {
-            Color color = readPixel(image, x, y);
-
-            double dr = color.r - r;
-            double dg = color.g - g;
-            double db = color.b - b;
-
-            variance += dr * dr + dg * dg + db * db;
-        }
-    }
-
-    result.variance = variance / count;
-
-    return result;
-}
-
-Color triangleColor(
-    Image const& image,
-    int x0,
-    int y0,
-    int x1,
-    int y1,
-    int x2,
-    int y2
-) {
-    Color a = readPixel(image, x0, y0);
-    Color b = readPixel(image, x1, y1);
-    Color c = readPixel(image, x2, y2);
-
-    return {
-        (a.r + b.r + c.r) / 3.f,
-        (a.g + b.g + c.g) / 3.f,
-        (a.b + b.b + c.b) / 3.f,
-        (a.a + b.a + c.a) / 3.f
-    };
-}
-
-void applyObjectColor(GameObject* object, Color const& color) {
-    if (!object) {
-        return;
-    }
-
-    HSV hsv = rgbToHSV(color);
-
-    float hue = hsv.h;
-
-    if (hue > 180.f) {
-        hue -= 360.f;
-    }
-
-    int colorID = hsv.v <= 0.035f
-        ? 1010
-        : COLOR_ID;
-
-    auto applyChannel = [&](GJSpriteColor* channel) {
-        if (!channel) {
-            return;
-        }
-
-        channel->m_colorID = colorID;
-
-        if (colorID != 1010) {
-            channel->m_hsv.h = hue;
-            channel->m_hsv.s = hsv.s;
-            channel->m_hsv.absoluteSaturation = false;
-
-            channel->m_hsv.v = hsv.v - 1.f;
-            channel->m_hsv.absoluteBrightness = true;
-
-            channel->m_usesHSV = true;
-        }
-
-        channel->m_opacity = std::clamp(
-            color.a,
-            0.f,
-            1.f
-        );
-
-        object->m_updateParents = true;
-    };
-
-    applyChannel(object->m_baseColor);
-    applyChannel(object->m_detailColor);
-
-    object->updateHSVState();
-    object->saveActiveColors();
-
-    ccColor3B target = {
-        static_cast<GLubyte>(std::clamp(color.r, 0.f, 255.f)),
-        static_cast<GLubyte>(std::clamp(color.g, 0.f, 255.f)),
-        static_cast<GLubyte>(std::clamp(color.b, 0.f, 255.f))
-    };
-
-    object->updateMainColor(target);
-    object->updateSecondaryColor(target);
-
-    object->setOpacity(
-        static_cast<GLubyte>(
-            std::clamp(color.a * 255.f, 0.f, 255.f)
-        )
-    );
-}
-
-void dropLastUndo(LevelEditorLayer* editorLayer) {
-    if (
-        !editorLayer ||
-        !editorLayer->m_undoObjects
-    ) {
-        return;
-    }
-
-    if (editorLayer->m_undoObjects->count() > 0) {
-        editorLayer->m_undoObjects->removeLastObject();
-    }
-}
-
-Point toGamePosition(
-    Point const& point,
-    Image const& image,
-    cocos2d::CCPoint center,
-    double scale
-) {
-    return {
-        center.x + (point.x - image.width * 0.5) * scale,
-        center.y + (image.height * 0.5 - point.y) * scale
-    };
-}
-
-bool createTriangle(
-    LevelEditorLayer* editorLayer,
-    cocos2d::CCArray* created,
-    Point const& a,
-    Point const& b,
-    Point const& c,
-    Image const& image,
-    cocos2d::CCPoint center,
-    double scale,
-    Color const& color
-) {
-    if (!editorLayer || !created) {
-        return false;
-    }
-
-    if (color.a < 0.08f) {
-        return false;
-    }
-
-    Point p1 = toGamePosition(a, image, center, scale);
-    Point p2 = toGamePosition(b, image, center, scale);
-    Point p3 = toGamePosition(c, image, center, scale);
-
-    Point a30 = p1 / TRIANGLE_UNIT;
-    Point b30 = p2 / TRIANGLE_UNIT;
-    Point c30 = p3 / TRIANGLE_UNIT;
-
-    Point position = (c30 + b30) * 0.5;
-
-    struct Matrix {
-        Point first;
-        Point second;
-
-        Point multiply(Point const& p) const {
-            return {
-                first.x * p.x + second.x * p.y,
-                first.y * p.x + second.y * p.y
-            };
-        }
-    };
-
-    Matrix matrix;
-    matrix.first = b30 - a30;
-    matrix.second = c30 - a30;
-
-    constexpr double PI = 3.14159265358979323846;
-
-    double angle = -PI * 0.5;
-    Point rotatedFirst = {
-        std::cos(angle),
-        std::sin(angle)
-    };
-    Point rotatedSecond = {
-        -std::sin(angle),
-        std::cos(angle)
-    };
-
-    Point axisX = matrix.multiply(rotatedFirst);
-    Point axisY = matrix.multiply(rotatedSecond);
-
-    auto signedAngle = [](Point const& from, Point const& to) {
-        return std::atan2(from.cross(to), from.dot(to));
-    };
-
-    double angleX = signedAngle(axisY, {0.0, 1.0});
-    double angleY = signedAngle(axisX, {1.0, 0.0});
-
-    double lengthX = axisX.length();
-    double lengthY = axisY.length();
-
-    if (lengthX < 0.001 || lengthY < 0.001) {
-        return false;
-    }
-
-    auto object = editorLayer->createObject(
-        TRIANGLE_ID,
-        {
-            static_cast<float>(position.x * TRIANGLE_UNIT),
-            static_cast<float>(position.y * TRIANGLE_UNIT)
-        },
+void removeBorder(Image& image) {
+    if (image.width < 2 || image.height < 2) return;
+
+    Color ref = pixel(image, 0, 0);
+    if (ref.a < 0.05f) return;
+
+    std::vector<int> queue;
+    std::vector<bool> visited(
+        static_cast<std::size_t>(image.width) * image.height,
         false
     );
 
-    if (!object) {
-        return false;
+    auto add = [&](int x, int y) {
+        if (
+            x < 0 || y < 0 ||
+            x >= image.width || y >= image.height
+        ) return;
+
+        int index = y * image.width + x;
+        if (visited[index]) return;
+
+        Color c = pixel(image, x, y);
+        float dr = c.r - ref.r;
+        float dg = c.g - ref.g;
+        float db = c.b - ref.b;
+
+        if (
+            c.a < 0.05f ||
+            std::sqrt(dr * dr + dg * dg + db * db) > 48.f
+        ) return;
+
+        visited[index] = true;
+        queue.push_back(index);
+    };
+
+    for (int x = 0; x < image.width; ++x) {
+        add(x, 0);
+        add(x, image.height - 1);
     }
 
-    object->setRotationX(
-        static_cast<float>(
-            std::fmod(
-                angleX * 180.0 / PI + 360.0,
-                360.0
-            )
-        )
+    for (int y = 0; y < image.height; ++y) {
+        add(0, y);
+        add(image.width - 1, y);
+    }
+
+    constexpr int dx[] = {1, -1, 0, 0};
+    constexpr int dy[] = {0, 0, 1, -1};
+
+    for (std::size_t i = 0; i < queue.size(); ++i) {
+        int index = queue[i];
+        int x = index % image.width;
+        int y = index / image.width;
+
+        image.pixels[static_cast<std::size_t>(index) * 4 + 3] = 0;
+
+        for (int d = 0; d < 4; ++d) {
+            add(x + dx[d], y + dy[d]);
+        }
+    }
+}
+
+Color averageColor(Image const& image, Point a, Point b, Point c) {
+    int x = static_cast<int>((a.x + b.x + c.x) / 3.0);
+    int y = static_cast<int>((a.y + b.y + c.y) / 3.0);
+    return pixel(image, x, y);
+}
+
+void buildMesh(Image const& image, int requested) {
+    g_state.triangles.clear();
+
+    int cells = std::max(1, requested / 2);
+
+    double aspect =
+        static_cast<double>(image.width) / image.height;
+
+    int columns = std::max(
+        2,
+        static_cast<int>(std::ceil(std::sqrt(cells * aspect)))
     );
 
-    object->setRotationY(
-        static_cast<float>(
-            std::fmod(
-                angleY * 180.0 / PI + 360.0,
-                360.0
-            )
-        )
+    int rows = std::max(
+        2,
+        static_cast<int>(std::ceil(
+            static_cast<double>(cells) / (columns - 1)
+        )) + 1
     );
 
-    object->updateCustomScaleX(
-        static_cast<float>(lengthX)
+    // Неравномерная треугольная сетка.
+    // Внутренние узлы слегка смещаются, поэтому изображение
+    // не превращается в набор квадратных пиксельных ячеек.
+    std::vector<Point> vertices(
+        static_cast<std::size_t>(columns) * rows
     );
 
-    object->updateCustomScaleY(
-        static_cast<float>(lengthY)
+    auto index = [columns](int x, int y) {
+        return static_cast<std::size_t>(y) * columns + x;
+    };
+
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < columns; ++x) {
+            double px =
+                static_cast<double>(x) * image.width / (columns - 1);
+
+            double py =
+                static_cast<double>(y) * image.height / (rows - 1);
+
+            if (
+                x > 0 && x < columns - 1 &&
+                y > 0 && y < rows - 1
+            ) {
+                // Детерминированное смещение без случайных зависимостей.
+                double seed = std::sin(x * 127.1 + y * 311.7);
+                double seed2 = std::cos(x * 269.5 + y * 183.3);
+
+                px += seed * image.width / columns * 0.22;
+                py += seed2 * image.height / rows * 0.22;
+            }
+
+            vertices[index(x, y)] = {
+                std::clamp(px, 0.0, static_cast<double>(image.width)),
+                std::clamp(py, 0.0, static_cast<double>(image.height))
+            };
+        }
+    }
+
+    for (int y = 0; y < rows - 1; ++y) {
+        for (int x = 0; x < columns - 1; ++x) {
+            Point tl = vertices[index(x, y)];
+            Point tr = vertices[index(x + 1, y)];
+            Point bl = vertices[index(x, y + 1)];
+            Point br = vertices[index(x + 1, y + 1)];
+
+            Triangle a;
+            Triangle b;
+
+            if ((x + y) % 2 == 0) {
+                a.p = {tl, tr, br};
+                b.p = {tl, br, bl};
+            }
+            else {
+                a.p = {tl, tr, bl};
+                b.p = {tr, br, bl};
+            }
+
+            a.color = averageColor(image, a.p[0], a.p[1], a.p[2]);
+            b.color = averageColor(image, b.p[0], b.p[1], b.p[2]);
+
+            g_state.triangles.push_back(a);
+            g_state.triangles.push_back(b);
+        }
+    }
+
+    // Не превышаем запрошенное число треугольников.
+    if (
+        g_state.triangles.size() >
+        static_cast<std::size_t>(requested)
+    ) {
+        g_state.triangles.resize(requested);
+    }
+}
+
+Point transformPoint(Point const& p) {
+    double width = std::max(
+        1.0,
+        g_state.box[1].x - g_state.box[0].x
     );
 
-    applyObjectColor(object, color);
+    double height = std::max(
+        1.0,
+        g_state.box[3].y - g_state.box[0].y
+    );
 
-    dropLastUndo(editorLayer);
+    double u = std::clamp(
+        (p.x - g_state.box[0].x) / width,
+        0.0,
+        1.0
+    );
 
+    double v = std::clamp(
+        (p.y - g_state.box[0].y) / height,
+        0.0,
+        1.0
+    );
+
+    double w0 = (1.0 - u) * (1.0 - v);
+    double w1 = u * (1.0 - v);
+    double w2 = u * v;
+    double w3 = (1.0 - u) * v;
+
+    Point result {
+        g_state.box[0].x * w0 +
+            g_state.box[1].x * w1 +
+            g_state.box[2].x * w2 +
+            g_state.box[3].x * w3,
+
+        g_state.box[0].y * w0 +
+            g_state.box[1].y * w1 +
+            g_state.box[2].y * w2 +
+            g_state.box[3].y * w3
+    };
+
+    Point mids[4] = {
+        {(g_state.box[0].x + g_state.box[1].x) * 0.5,
+         (g_state.box[0].y + g_state.box[1].y) * 0.5},
+        {(g_state.box[1].x + g_state.box[2].x) * 0.5,
+         (g_state.box[1].y + g_state.box[2].y) * 0.5},
+        {(g_state.box[2].x + g_state.box[3].x) * 0.5,
+         (g_state.box[2].y + g_state.box[3].y) * 0.5},
+        {(g_state.box[3].x + g_state.box[0].x) * 0.5,
+         (g_state.box[3].y + g_state.box[0].y) * 0.5}
+    };
+
+    double weights[4] = {
+        2.0 * u * (1.0 - u) * (1.0 - v),
+        2.0 * v * (1.0 - v) * u,
+        2.0 * u * (1.0 - u) * v,
+        2.0 * v * (1.0 - v) * (1.0 - u)
+    };
+
+    for (int i = 0; i < 4; ++i) {
+        result.x += (g_state.box[i + 4].x - mids[i].x) * weights[i];
+        result.y += (g_state.box[i + 4].y - mids[i].y) * weights[i];
+    }
+
+    result.x += g_state.translation.x;
+    result.y += g_state.translation.y;
+
+    return result;
+}
+
+Point imageToEditor(Point p) {
+    p = transformPoint(p);
+
+    return {
+        p.x + g_state.translation.x,
+        p.y + g_state.translation.y
+    };
+}
+
+void drawLine(
+    CCDrawNode* node,
+    Point a,
+    Point b,
+    ccColor4F color,
+    float width
+) {
+    node->drawSegment(
+        ccp(a.x, a.y),
+        ccp(b.x, b.y),
+        width,
+        color
+    );
+}
+
+void drawTransformBox(CCDrawNode* node) {
+    if (!node) return;
+
+    int order[8] = {0, 4, 1, 5, 2, 6, 3, 7};
+
+    auto frame = ccc4f(0.2f, 0.85f, 1.f, 1.f);
+    auto outer = ccc4f(0.05f, 0.45f, 0.8f, 1.f);
+    auto inner = ccc4f(1.f, 1.f, 1.f, 1.f);
+
+    for (int i = 0; i < 8; ++i) {
+        Point a = g_state.box[order[i]] + g_state.translation;
+        Point b = g_state.box[order[(i + 1) % 8]] + g_state.translation;
+        drawLine(node, a, b, frame, 2.2f);
+    }
+
+    for (auto p : g_state.box) {
+        p = p + g_state.translation;
+        node->drawDot(ccp(p.x, p.y), HANDLE_RADIUS, outer);
+        node->drawDot(ccp(p.x, p.y), 6.f, inner);
+    }
+
+    Point center {
+        (g_state.box[0].x + g_state.box[1].x +
+         g_state.box[2].x + g_state.box[3].x) * 0.25 +
+            g_state.translation.x,
+
+        (g_state.box[0].y + g_state.box[1].y +
+         g_state.box[2].y + g_state.box[3].y) * 0.25 +
+            g_state.translation.y
+    };
+
+    node->drawDot(ccp(center.x, center.y), 15.f, outer);
+    node->drawDot(ccp(center.x, center.y), 8.f, inner);
+}
+
+void drawMesh(CCDrawNode* node) {
+    if (!node) return;
+
+    node->clear();
+
+    for (auto const& triangle : g_state.triangles) {
+        CCPoint points[3];
+
+        for (int i = 0; i < 3; ++i) {
+            Point p = imageToEditor(triangle.p[i]);
+            points[i] = ccp(p.x, p.y);
+        }
+
+        Color c = triangle.color;
+
+        node->drawPolygon(
+            points,
+            3,
+            ccc4f(
+                c.r / 255.f,
+                c.g / 255.f,
+                c.b / 255.f,
+                std::clamp(c.a, 0.f, 1.f)
+            ),
+            0.f,
+            ccc4f(0.f, 0.f, 0.f, 0.f)
+        );
+    }
+
+    drawTransformBox(node);
+}
+
+void dropLastUndo(LevelEditorLayer* editor) {
+    if (
+        editor &&
+        editor->m_undoObjects &&
+        editor->m_undoObjects->count() > 0
+    ) {
+        editor->m_undoObjects->removeLastObject();
+    }
+}
+
+bool createTriangle(
+    LevelEditorLayer* editor,
+    CCArray* created,
+    Point a,
+    Point b,
+    Point c,
+    Color color
+) {
+    if (!editor || !created || color.a < 0.08f) return false;
+
+    constexpr double PI = 3.14159265358979323846;
+
+    Point ab = b - a;
+    Point ac = c - a;
+
+    double lenX = std::sqrt(ab.x * ab.x + ab.y * ab.y) / 30.0;
+    double lenY = std::sqrt(ac.x * ac.x + ac.y * ac.y) / 30.0;
+
+    if (lenX < 0.01 || lenY < 0.01) return false;
+
+    Point center {
+        (a.x + b.x + c.x) / 3.0,
+        (a.y + b.y + c.y) / 3.0
+    };
+
+    auto object = editor->createObject(
+        TRIANGLE_ID,
+        ccp(center.x, center.y),
+        false
+    );
+
+    if (!object) return false;
+
+    double angleX = std::atan2(ab.y, ab.x) * 180.0 / PI;
+    double angleY = std::atan2(ac.y, ac.x) * 180.0 / PI;
+
+    object->setRotationX(static_cast<float>(angleX));
+    object->setRotationY(static_cast<float>(angleY));
+
+    object->updateCustomScaleX(static_cast<float>(lenX));
+    object->updateCustomScaleY(static_cast<float>(lenY));
+
+    HSV:
+    {
+        float r = color.r / 255.f;
+        float g = color.g / 255.f;
+        float bl = color.b / 255.f;
+
+        float mx = std::max({r, g, bl});
+        float mn = std::min({r, g, bl});
+        float delta = mx - mn;
+
+        float h = 0.f;
+        float s = mx <= 0.f ? 0.f : delta / mx;
+
+        if (delta > 0.0001f) {
+            if (mx == r) h = 60.f * std::fmod((g - bl) / delta, 6.f);
+            else if (mx == g) h = 60.f * ((bl - r) / delta + 2.f);
+            else h = 60.f * ((r - g) / delta + 4.f);
+        }
+
+        if (h < 0.f) h += 360.f;
+        if (h > 180.f) h -= 360.f;
+
+        int colorID = mx <= 0.035f ? 1010 : COLOR_ID;
+
+        auto apply = [&](GJSpriteColor* channel) {
+            if (!channel) return;
+
+            channel->m_colorID = colorID;
+
+            if (colorID != 1010) {
+                channel->m_hsv.h = h;
+                channel->m_hsv.s = s;
+                channel->m_hsv.absoluteSaturation = false;
+                channel->m_hsv.v = mx - 1.f;
+                channel->m_hsv.absoluteBrightness = true;
+                channel->m_usesHSV = true;
+            }
+
+            channel->m_opacity = std::clamp(color.a, 0.f, 1.f);
+            object->m_updateParents = true;
+        };
+
+        apply(object->m_baseColor);
+        apply(object->m_detailColor);
+
+        object->updateHSVState();
+        object->saveActiveColors();
+
+        ccColor3B target = {
+            static_cast<GLubyte>(std::clamp(color.r, 0.f, 255.f)),
+            static_cast<GLubyte>(std::clamp(color.g, 0.f, 255.f)),
+            static_cast<GLubyte>(std::clamp(color.b, 0.f, 255.f))
+        };
+
+        object->updateMainColor(target);
+        object->updateSecondaryColor(target);
+        object->setOpacity(static_cast<GLubyte>(
+            std::clamp(color.a * 255.f, 0.f, 255.f)
+        ));
+    }
+
+    dropLastUndo(editor);
     created->addObject(object);
+    return true;
+}
+
+bool setupPreview(
+    LevelEditorLayer* editor,
+    Image image,
+    int count,
+    bool removeBackground
+) {
+    if (!editor || !editor->m_objectLayer) return false;
+
+    cancelPreview();
+
+    g_state.editor = editor;
+    g_state.image = std::move(image);
+    g_state.requestedCount = count;
+    g_state.removeBackground = removeBackground;
+
+    if (removeBackground) removeBorder(g_state.image);
+
+    buildMesh(g_state.image, count);
+
+    auto size = CCDirector::sharedDirector()->getWinSize();
+    auto world = EditorUI::get()->convertToWorldSpace(
+        ccp(size.width * 0.5f, size.height * 0.5f)
+    );
+
+    auto center = editor->m_objectLayer->convertToNodeSpace(world);
+
+    double scale = 300.0 /
+        std::max(g_state.image.width, g_state.image.height);
+
+    double width = g_state.image.width * scale;
+    double height = g_state.image.height * scale;
+
+    double left = center.x - width * 0.5;
+    double bottom = center.y - height * 0.5;
+
+    g_state.box = {{
+        {left, bottom},
+        {left + width, bottom},
+        {left + width, bottom + height},
+        {left, bottom + height},
+        {left + width * 0.5, bottom},
+        {left + width, bottom + height * 0.5},
+        {left + width * 0.5, bottom + height},
+        {left, bottom + height * 0.5}
+    }};
+
+    g_state.translation = {};
+    g_state.preview = CCDrawNode::create();
+
+    if (!g_state.preview) return false;
+
+    editor->m_objectLayer->addChild(g_state.preview, 1000002);
+
+    g_state.active = true;
+    updatePreview();
 
     return true;
 }
 
-struct BuildContext {
-    LevelEditorLayer* editorLayer = nullptr;
-    cocos2d::CCArray* created = nullptr;
+} // namespace
 
-    Image const* image = nullptr;
-
-    cocos2d::CCPoint center;
-    double scale = 1.0;
-
-    int leaves = 0;
-    int maxLeaves = MAX_LEAVES;
-};
-
-void buildRegion(
-    BuildContext& context,
-    Rect const& rect
+bool beginPreview(
+    LevelEditorLayer* editorLayer,
+    std::vector<std::uint8_t> const& bytes,
+    int triangleCount,
+    bool removeBackground
 ) {
-    if (
-        !context.image ||
-        rect.x1 <= rect.x0 ||
-        rect.y1 <= rect.y0
-    ) {
-        return;
-    }
+    Image image;
 
-    Stats stats = calculateStats(*context.image, rect);
+    if (!decodeImage(bytes, image)) return false;
 
-    if (stats.color.a < 0.04f) {
-        return;
-    }
+    triangleCount = std::clamp(triangleCount, 500, 24000);
+    triangleCount = 500 + ((triangleCount - 500) / 5) * 5;
 
-    int width = rect.x1 - rect.x0;
-    int height = rect.y1 - rect.y0;
-    int largest = std::max(width, height);
-
-    bool splitForSize = largest > 1;
-
-    bool splitForColor =
-        largest > 2 &&
-        stats.variance > 1450.0;
-
-    if (
-        (splitForSize || splitForColor) &&
-        context.leaves + 4 < context.maxLeaves
-    ) {
-        int middleX = rect.x0 + width / 2;
-        int middleY = rect.y0 + height / 2;
-
-        if (width > 1 && height > 1) {
-            buildRegion(context, {
-                rect.x0, rect.y0,
-                middleX, middleY
-            });
-
-            buildRegion(context, {
-                middleX, rect.y0,
-                rect.x1, middleY
-            });
-
-            buildRegion(context, {
-                middleX, middleY,
-                rect.x1, rect.y1
-            });
-
-            buildRegion(context, {
-                rect.x0, middleY,
-                middleX, rect.y1
-            });
-
-            return;
-        }
-
-        if (width > 1) {
-            buildRegion(context, {
-                rect.x0, rect.y0,
-                middleX, rect.y1
-            });
-
-            buildRegion(context, {
-                middleX, rect.y0,
-                rect.x1, rect.y1
-            });
-
-            return;
-        }
-
-        if (height > 1) {
-            buildRegion(context, {
-                rect.x0, rect.y0,
-                rect.x1, middleY
-            });
-
-            buildRegion(context, {
-                rect.x0, middleY,
-                rect.x1, rect.y1
-            });
-
-            return;
-        }
-    }
-
-    ++context.leaves;
-
-    int x0 = rect.x0;
-    int y0 = rect.y0;
-    int x1 = rect.x1;
-    int y1 = rect.y1;
-
-    if (x1 <= x0 || y1 <= y0) {
-        return;
-    }
-
-    Point topLeft = {
-        static_cast<double>(x0),
-        static_cast<double>(y0)
-    };
-
-    Point topRight = {
-        static_cast<double>(x1),
-        static_cast<double>(y0)
-    };
-
-    Point bottomRight = {
-        static_cast<double>(x1),
-        static_cast<double>(y1)
-    };
-
-    Point bottomLeft = {
-        static_cast<double>(x0),
-        static_cast<double>(y1)
-    };
-
-    Color firstColor = triangleColor(
-        *context.image,
-        x0,
-        y0,
-        std::max(x0, x1 - 1),
-        y0,
-        std::max(x0, x1 - 1),
-        std::max(y0, y1 - 1)
-    );
-
-    Color secondColor = triangleColor(
-        *context.image,
-        x0,
-        y0,
-        std::max(x0, x1 - 1),
-        std::max(y0, y1 - 1),
-        x0,
-        std::max(y0, y1 - 1)
-    );
-
-    createTriangle(
-        context.editorLayer,
-        context.created,
-        topLeft,
-        topRight,
-        bottomRight,
-        *context.image,
-        context.center,
-        context.scale,
-        firstColor
-    );
-
-    createTriangle(
-        context.editorLayer,
-        context.created,
-        topLeft,
-        bottomRight,
-        bottomLeft,
-        *context.image,
-        context.center,
-        context.scale,
-        secondColor
+    return setupPreview(
+        editorLayer,
+        std::move(image),
+        triangleCount,
+        removeBackground
     );
 }
 
-} // namespace
+bool isPreviewActive() {
+    return g_state.active;
+}
+
+void updatePreview() {
+    if (!g_state.active || !g_state.preview) return;
+    drawMesh(g_state.preview);
+}
+
+bool beginEdit(CCPoint point) {
+    if (!g_state.active) return false;
+
+    Point p{point.x, point.y};
+
+    Point center {
+        (g_state.box[0].x + g_state.box[1].x +
+         g_state.box[2].x + g_state.box[3].x) * 0.25 +
+            g_state.translation.x,
+
+        (g_state.box[0].y + g_state.box[1].y +
+         g_state.box[2].y + g_state.box[3].y) * 0.25 +
+            g_state.translation.y
+    };
+
+    double centerDistance =
+        std::pow(p.x - center.x, 2) +
+        std::pow(p.y - center.y, 2);
+
+    if (centerDistance <= 22.0 * 22.0) {
+        g_state.selected = 8;
+        g_state.last = p;
+        return true;
+    }
+
+    double best = HANDLE_RADIUS * HANDLE_RADIUS * 2.2;
+    int selected = -1;
+
+    for (int i = 0; i < 8; ++i) {
+        Point h = g_state.box[i] + g_state.translation;
+
+        double d =
+            std::pow(p.x - h.x, 2) +
+            std::pow(p.y - h.y, 2);
+
+        if (d < best) {
+            best = d;
+            selected = i;
+        }
+    }
+
+    if (selected < 0) return false;
+
+    g_state.selected = selected;
+    g_state.last = p;
+    return true;
+}
+
+void moveEdit(CCPoint point) {
+    if (!g_state.active || g_state.selected < 0) return;
+
+    Point p{point.x, point.y};
+
+    if (g_state.selected == 8) {
+        g_state.translation.x += p.x - g_state.last.x;
+        g_state.translation.y += p.y - g_state.last.y;
+        g_state.last = p;
+    }
+    else {
+        g_state.box[g_state.selected] = {
+            p.x - g_state.translation.x,
+            p.y - g_state.translation.y
+        };
+    }
+
+    updatePreview();
+}
+
+void endEdit() {
+    g_state.selected = -1;
+}
+
+geode::Result<int> applyPreview() {
+    if (!g_state.active || !g_state.editor) {
+        return Err("There is no image preview to apply.");
+    }
+
+    auto editor = g_state.editor;
+    auto created = CCArray::create();
+
+    if (!created) return Err("Could not allocate the object list.");
+
+    double scale = 300.0 /
+        std::max(g_state.image.width, g_state.image.height);
+
+    for (auto const& triangle : g_state.triangles) {
+        Point p[3];
+
+        for (int i = 0; i < 3; ++i) {
+            Point original = triangle.p[i];
+
+            // Координаты изображения переводятся в исходный прямоугольник,
+            // затем проходят через деформирующую рамку.
+            Point local {
+                g_state.box[0].x +
+                    original.x * scale,
+                g_state.box[0].y +
+                    (g_state.image.height - original.y) * scale
+            };
+
+            p[i] = transformPoint(local);
+            p[i].x += g_state.translation.x;
+            p[i].y += g_state.translation.y;
+        }
+
+        createTriangle(
+            editor,
+            created,
+            p[0],
+            p[1],
+            p[2],
+            triangle.color
+        );
+    }
+
+    if (created->count() == 0) {
+        return Err("No visible triangles were created.");
+    }
+
+    if (editor->m_undoObjects) {
+        if (auto undo = UndoObject::createWithArray(
+            created,
+            UndoCommand::Paste
+        )) {
+            editor->m_undoObjects->addObject(undo);
+        }
+    }
+
+    if (auto ui = EditorUI::get()) {
+        ui->deselectAll();
+        ui->selectObjects(created, false);
+    }
+
+    int count = static_cast<int>(created->count());
+    cancelPreview();
+
+    return Ok(count);
+}
+
+void cancelPreview() {
+    g_state.active = false;
+    g_state.selected = -1;
+    g_state.triangles.clear();
+    g_state.image = {};
+
+    if (g_state.preview) {
+        g_state.preview->removeFromParentAndCleanup(true);
+        g_state.preview = nullptr;
+    }
+
+    g_state.editor = nullptr;
+    g_state.translation = {};
+}
 
 geode::Result<int> importImage(
     LevelEditorLayer* editorLayer,
@@ -773,162 +852,77 @@ geode::Result<int> importImage(
     int triangleCount,
     bool removeBackground
 ) {
-    if (!editorLayer || !editorLayer->m_objectLayer) {
-        return Err("The level editor is not ready.");
+    if (!beginPreview(
+        editorLayer,
+        bytes,
+        triangleCount,
+        removeBackground
+    )) {
+        return Err("Could not create the image preview.");
     }
 
-    if (bytes.empty()) {
-        return Err("The selected image is empty.");
+    return Ok(static_cast<int>(g_state.triangles.size()));
+}
+
+bool drawPopupPreview(
+    CCDrawNode* node,
+    std::vector<std::uint8_t> const& bytes,
+    float width,
+    float height
+) {
+    if (!node || bytes.empty() || width <= 0.f || height <= 0.f) {
+        return false;
     }
 
-    if (bytes.size() > 64ull * 1024ull * 1024ull) {
-        return Err("The image is too large. Maximum size is 64 MB.");
-    }
+    Image image;
+    if (!decodeImage(bytes, image)) return false;
 
-    int sourceWidth = 0;
-    int sourceHeight = 0;
-    int components = 0;
+    node->clear();
 
-    stbi_uc* decoded = stbi_load_from_memory(
-        bytes.data(),
-        static_cast<int>(bytes.size()),
-        &sourceWidth,
-        &sourceHeight,
-        &components,
-        4
+    float scale = std::min(
+        (width - 8.f) / image.width,
+        (height - 8.f) / image.height
     );
 
-    if (!decoded) {
-        std::string reason = stbi_failure_reason()
-            ? stbi_failure_reason()
-            : "Unknown decoder error";
+    float drawWidth = image.width * scale;
+    float drawHeight = image.height * scale;
 
-        return Err(
-            "Could not decode the image: " + reason
-        );
-    }
+    float left = (width - drawWidth) * 0.5f;
+    float bottom = (height - drawHeight) * 0.5f;
 
-    struct ImageGuard {
-        stbi_uc* data;
-        ~ImageGuard() {
-            if (data) {
-                stbi_image_free(data);
-            }
-        }
-    } guard{decoded};
+    // Рисуем маленькие цветовые участки изображения,
+    // сохраняя его пропорции в окне предпросмотра.
+    for (int y = 0; y < image.height; ++y) {
+        for (int x = 0; x < image.width; ++x) {
+            Color c = pixel(image, x, y);
+            if (c.a < 0.03f) continue;
 
-    if (
-        sourceWidth <= 0 ||
-        sourceHeight <= 0 ||
-        sourceWidth > 4096 ||
-        sourceHeight > 4096
-    ) {
-        return Err("Unsupported image dimensions.");
-    }
+            float x0 = left + x * scale;
+            float y0 = bottom + (image.height - y - 1) * scale;
 
-    Image source;
-    source.width = sourceWidth;
-    source.height = sourceHeight;
+            CCPoint points[4] = {
+                ccp(x0, y0),
+                ccp(x0 + scale + 0.2f, y0),
+                ccp(x0 + scale + 0.2f, y0 + scale + 0.2f),
+                ccp(x0, y0 + scale + 0.2f)
+            };
 
-    source.pixels.assign(
-        decoded,
-        decoded +
-            static_cast<std::size_t>(sourceWidth) *
-            sourceHeight * 4
-    );
-
-    triangleCount = std::clamp(triangleCount, 500, 24000);
-
-    int targetLeaves = std::clamp(
-        triangleCount / 2,
-        250,
-        MAX_LEAVES
-    );
-
-    int imageDetail = std::clamp(
-        static_cast<int>(
-            std::ceil(
-                std::sqrt(static_cast<double>(triangleCount))
-            )
-        ),
-        48,
-        160
-    );
-
-    Image image = resizeImage(source, imageDetail);
-
-    if (image.width <= 0 || image.height <= 0) {
-        return Err("Could not prepare the image.");
-    }
-
-    if (removeBackground) {
-        removeBorderBackground(image);
-    }
-
-    auto created = CCArray::create();
-
-    if (!created) {
-        return Err("Could not allocate the object list.");
-    }
-
-    cocos2d::CCSize screen =
-        CCDirector::sharedDirector()->getWinSize();
-
-    cocos2d::CCPoint screenCenter = {
-        screen.width * 0.5f,
-        screen.height * 0.5f
-    };
-
-    cocos2d::CCPoint center =
-        editorLayer->m_objectLayer->convertToNodeSpace(
-            screenCenter
-        );
-
-    constexpr double IMAGE_WIDTH_UNITS = 300.0;
-
-    double scale =
-        IMAGE_WIDTH_UNITS /
-        static_cast<double>(std::max(image.width, image.height));
-
-    BuildContext context;
-    context.editorLayer = editorLayer;
-    context.created = created;
-    context.image = &image;
-    context.center = center;
-    context.scale = scale;
-    context.maxLeaves = targetLeaves;
-
-    buildRegion(
-        context,
-        {
-            0,
-            0,
-            image.width,
-            image.height
-        }
-    );
-
-    if (created->count() == 0) {
-        return Err("No visible image polygons were generated.");
-    }
-
-    if (editorLayer->m_undoObjects) {
-        if (
-            auto undo = UndoObject::createWithArray(
-                created,
-                UndoCommand::Paste
-            )
-        ) {
-            editorLayer->m_undoObjects->addObject(undo);
+            node->drawPolygon(
+                points,
+                4,
+                ccc4f(
+                    c.r / 255.f,
+                    c.g / 255.f,
+                    c.b / 255.f,
+                    c.a
+                ),
+                0.f,
+                ccc4f(0.f, 0.f, 0.f, 0.f)
+            );
         }
     }
 
-    if (auto editorUI = EditorUI::get()) {
-        editorUI->deselectAll();
-        editorUI->selectObjects(created, false);
-    }
-
-    return Ok(static_cast<int>(created->count()));
+    return true;
 }
 
 } // namespace image_importer
