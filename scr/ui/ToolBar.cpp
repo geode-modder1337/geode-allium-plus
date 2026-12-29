@@ -1,4 +1,3 @@
-
 #include "ToolBar.hpp"
 #include "UIHelpers.hpp"
 #include "EditorInput.hpp"
@@ -13,6 +12,7 @@
 #include "../LassoTool.hpp"
 #include "../FillTool.hpp"
 #include "../ShapePresets.hpp"
+#include "../DropperTool.hpp"
 
 #include "../tools/LassoToolUI.hpp"
 #include "../tools/ShapePresetsUI.hpp"
@@ -52,9 +52,13 @@ namespace art_studio_ui {
             else if (std::string(id) == "allium-plus-fill-tool") {
                 fill_tool::setButtonBackground(background);
             }
+            else if (std::string(id) == "allium-plus-dropper-tool") {
+                dropper_tool::setButtonBackground(background);
+            }
 
             buttons.push_back(button);
         };
+
 
         // SETTINGS — FIRST BUTTON
 
@@ -68,6 +72,7 @@ namespace art_studio_ui {
             }
         );
 
+
         // OBJECT SETTINGS
 
         addButton(
@@ -79,6 +84,7 @@ namespace art_studio_ui {
                 }
             }
         );
+
 
         // OBJECT BRUSH
 
@@ -130,11 +136,14 @@ namespace art_studio_ui {
                     }
                 }
 
+                dropper_tool::setActive(false);
+
                 editor_input::toggleBrushTool(
                     EditorUI::get()
                 );
             }
         );
+
 
         // SHAPE EDITOR
 
@@ -147,6 +156,7 @@ namespace art_studio_ui {
                 }
             }
         );
+
 
         // SHAPE PRESETS
 
@@ -162,11 +172,14 @@ namespace art_studio_ui {
                     return;
                 }
 
+                dropper_tool::setActive(false);
+
                 if (auto popup = ShapePresetsPopup::create()) {
                     popup->show();
                 }
             }
         );
+
 
         // LASSO TOOL
 
@@ -180,6 +193,8 @@ namespace art_studio_ui {
                     g_brushActive = false;
                     clearGlobalBrushPreview();
                     updateBrushButtonVisual();
+
+                    dropper_tool::setActive(false);
 
                     lasso_tool::setActive(false);
 
@@ -197,6 +212,7 @@ namespace art_studio_ui {
             }
         );
 
+
         // FILL TOOL
 
         addButton(
@@ -210,6 +226,8 @@ namespace art_studio_ui {
                     clearGlobalBrushPreview();
                     updateBrushButtonVisual();
 
+                    dropper_tool::setActive(false);
+
                     lasso_tool::setActive(false);
                     updateLassoButtonVisual();
 
@@ -221,6 +239,36 @@ namespace art_studio_ui {
                 fill_tool::setActive(enable);
             }
         );
+
+
+        // DROPPER TOOL
+
+        addButton(
+            "DropperTool.png"_spr,
+            "allium-plus-dropper-tool",
+            [](CCMenuItemSpriteExtra*) {
+                bool enable = !dropper_tool::isActive();
+
+                if (enable) {
+                    g_brushActive = false;
+                    clearGlobalBrushPreview();
+                    updateBrushButtonVisual();
+
+                    lasso_tool::setActive(false);
+                    updateLassoButtonVisual();
+
+                    fill_tool::setActive(false);
+                    fill_tool::updateButtonVisual();
+
+                    shape_presets::setActive(false);
+                    shape_presets::cancel();
+                    updatePresetButtonVisual();
+                }
+
+                dropper_tool::setActive(enable);
+            }
+        );
+
 
         // TEXT STUDIO
 
