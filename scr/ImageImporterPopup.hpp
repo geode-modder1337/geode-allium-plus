@@ -1,0 +1,38 @@
+#pragma once
+
+#include <Geode/Geode.hpp>
+
+#include <cstdint>
+#include <vector>
+
+class ImageImporterPopup : public geode::Popup {
+protected:
+    std::vector<std::uint8_t> m_imageBytes;
+
+    cocos2d::CCLabelBMFont* m_status = nullptr;
+    cocos2d::CCLabelBMFont* m_detailLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_backgroundLabel = nullptr;
+
+    int m_detail = 96;
+    bool m_removeBackground = false;
+
+    bool init(std::vector<std::uint8_t> bytes);
+
+    void addButton(
+        const char* text,
+        float x,
+        float y,
+        std::function<void()> callback
+    );
+
+    void openImagePicker();
+    void updateSettingsLabels();
+    void importSelectedImage();
+
+public:
+    static ImageImporterPopup* create();
+
+    static ImageImporterPopup* createWithImageData(
+        std::vector<std::uint8_t> bytes
+    );
+};
