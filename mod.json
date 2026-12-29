@@ -1,4 +1,3 @@
-
 {
   "geode": "6.1.0",
   "gd": {
@@ -21,6 +20,7 @@
       "resources/NeutralButton.png",
       "resources/ButtonGlow.png",
       "resources/BrushTool.png",
+      "resources/DropperTool.png",
       "resources/FillTool.png",
       "resources/LassoTool.png",
       "resources/ParameterTool.png",
