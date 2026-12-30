@@ -15,6 +15,7 @@
 using namespace geode::prelude;
 
 extern bool g_brushFreePlacement;
+extern float g_geometryBrushOverlapSetting;
 
 class ArtStudioSettingsPopup : public geode::Popup {
 protected:
@@ -647,13 +648,30 @@ protected:
             }
         );
 
+        addSliderRow(
+            page,
+            "Object Overlap",
+            &g_geometryBrushOverlapSetting,
+            0.f,
+            5.f,
+            0.05f,
+            205.f,
+            2,
+            [](float value) {
+                Mod::get()->setSavedValue<float>(
+                    "brush-geometry-overlap",
+                    value
+                );
+            }
+        );
+
         auto hint = CCLabelBMFont::create(
-            "CONTROLS THE WIDTH OF GEOMETRIC BRUSH STROKES",
+            "CONTROLS HOW MUCH NEIGHBORING RECTANGLES OVERLAP",
             "bigFont.fnt"
         );
 
-        hint->setScale(0.19f);
-        hint->setPosition({200.f, 205.f});
+        hint->setScale(0.18f);
+        hint->setPosition({200.f, 155.f});
 
         page->addChild(hint);
     }
@@ -792,7 +810,7 @@ protected:
 
         loadSelectedBrushSet();
 
-        // Загружаем ширину Geometry Brush.
+        // Загружаем настройки Geometry Brush.
 
         g_geometryBrushWidth = std::clamp(
             Mod::get()->getSavedValue<float>(
@@ -801,6 +819,15 @@ protected:
             ),
             3.f,
             300.f
+        );
+
+        g_geometryBrushOverlapSetting = std::clamp(
+            Mod::get()->getSavedValue<float>(
+                "brush-geometry-overlap",
+                0.35f
+            ),
+            0.f,
+            5.f
         );
 
         // Загружаем независимые настройки полигонов.
