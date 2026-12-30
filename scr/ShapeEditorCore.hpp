@@ -49,6 +49,7 @@ void shapeEditorClearFillDrawings();
 void shapeEditorReset();
 void shapeEditorUndo();
 void shapeEditorAddPoint(ShapePoint point);
+void shapeEditorMoveLastPoint(ShapePoint point);
 bool shapeEditorFinish();
 bool shapeEditorBeginEdit(ShapePoint point);
 void shapeEditorMoveEdit(ShapePoint point);
