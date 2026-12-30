@@ -118,7 +118,6 @@ void createRectangle(
         direction.x
     );
 
-    // Геометрический объект ориентируется вдоль направления штриха.
     float rotation =
         90.f - directionAngle * 180.f / PI;
 
@@ -182,11 +181,12 @@ void draw(
 
     const float halfWidth = width * 0.5f;
 
-    // Небольшое перекрытие исключает щели между сегментами.
+    // Уменьшенное перекрытие:
+    // сегменты соприкасаются, но почти не заходят друг на друга.
     const float overlap = std::clamp(
-        width * 0.08f,
-        1.5f,
-        3.5f
+        width * 0.025f,
+        0.35f,
+        0.8f
     );
 
     std::vector<cocos2d::CCPoint> points;
@@ -269,7 +269,6 @@ void draw(
         );
 
         // Соединения на поворотах.
-        // Круг закрывает возможные щели между прямоугольниками.
         for (size_t i = 1; i + 1 < points.size(); ++i) {
             auto const& previous = directions[i - 1];
             auto const& next = directions[i];
@@ -309,14 +308,21 @@ void draw(
         }
     }
 
-    if (objects->count() > 0) {
-        layer->m_undoObjects->addObject(
-            UndoObject::createWithArray(
-                objects,
-                UndoCommand::Paste
-            )
-        );
+    if (objects->count() == 0) return;
+
+    // Настоящий Link Controls для всего одного штриха.
+    // Прямоугольники, окончания и соединения входят в одну группу.
+    if (objects->count() > 1) {
+        layer->groupStickyObjects(objects);
     }
+
+    // Один Undo для всего созданного штриха.
+    layer->m_undoObjects->addObject(
+        UndoObject::createWithArray(
+            objects,
+            UndoCommand::Paste
+        )
+    );
 }
 
 } // namespace geometry_brush
