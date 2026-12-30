@@ -7,6 +7,8 @@
 
 using namespace geode::prelude;
 
+float g_geometryBrushOverlapSetting = 0.35f;
+
 namespace geometry_brush {
 
 namespace {
@@ -296,11 +298,11 @@ void draw(
         5.f
     );
 
-    // Минимальное перекрытие оставлено только для закрытия стыков.
+    // Перекрытие соседних прямоугольников задаётся в настройках.
     const float overlap = std::clamp(
-        width * 0.012f,
-        0.2f,
-        0.5f
+        g_geometryBrushOverlapSetting,
+        0.f,
+        5.f
     );
 
     auto points = simplifyPath(
