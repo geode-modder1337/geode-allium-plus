@@ -47,6 +47,125 @@ float cross(
     return a.x * b.y - a.y * b.x;
 }
 
+float distanceToSegment(
+    cocos2d::CCPoint const& point,
+    cocos2d::CCPoint const& start,
+    cocos2d::CCPoint const& end
+) {
+    auto segment = end - start;
+    float segmentLengthSquared = dot(segment, segment);
+
+    if (segmentLengthSquared <= 0.0001f) {
+        return point.getDistance(start);
+    }
+
+    float t = dot(point - start, segment) /
+        segmentLengthSquared;
+
+    t = std::clamp(t, 0.f, 1.f);
+
+    auto projection = start + segment * t;
+
+    return point.getDistance(projection);
+}
+
+// Упрощение траектории методом Ramer-Douglas-Peucker.
+// Убирает промежуточные точки, которые почти не меняют форму линии.
+void simplifyRange(
+    std::vector<cocos2d::CCPoint> const& input,
+    size_t first,
+    size_t last,
+    float tolerance,
+    std::vector<bool>& keep
+) {
+    if (last <= first + 1) return;
+
+    float maxDistance = tolerance;
+    size_t farthest = first;
+
+    for (size_t i = first + 1; i < last; ++i) {
+        float distance = distanceToSegment(
+            input[i],
+            input[first],
+            input[last]
+        );
+
+        if (distance > maxDistance) {
+            maxDistance = distance;
+            farthest = i;
+        }
+    }
+
+    if (farthest == first) return;
+
+    keep[farthest] = true;
+
+    simplifyRange(
+        input,
+        first,
+        farthest,
+        tolerance,
+        keep
+    );
+
+    simplifyRange(
+        input,
+        farthest,
+        last,
+        tolerance,
+        keep
+    );
+}
+
+std::vector<cocos2d::CCPoint> simplifyPath(
+    std::vector<cocos2d::CCPoint> const& input,
+    float tolerance
+) {
+    std::vector<cocos2d::CCPoint> points;
+
+    if (input.empty()) return points;
+
+    // Сначала удаляем почти совпадающие точки.
+    std::vector<cocos2d::CCPoint> filtered;
+    filtered.reserve(input.size());
+
+    for (auto const& point : input) {
+        if (
+            filtered.empty() ||
+            filtered.back().getDistance(point) > 1.f
+        ) {
+            filtered.push_back(point);
+        }
+    }
+
+    if (filtered.size() <= 2) {
+        return filtered;
+    }
+
+    std::vector<bool> keep(filtered.size(), false);
+
+    keep.front() = true;
+    keep.back() = true;
+
+    simplifyRange(
+        filtered,
+        0,
+        filtered.size() - 1,
+        tolerance,
+        keep
+    );
+
+    points.reserve(filtered.size());
+
+    for (size_t i = 0; i < filtered.size(); ++i) {
+        if (keep[i]) {
+            points.push_back(filtered[i]);
+        }
+    }
+
+    return points;
+}
+
 GameObject* createDecorativeObject(
     LevelEditorLayer* layer,
     int objectID,
@@ -62,7 +181,7 @@ GameObject* createDecorativeObject(
 
     if (!object) return nullptr;
 
-    // Объединяем создание всех частей штриха в один Undo.
+    // Все созданные части штриха попадут в один Undo.
     if (
         layer->m_undoObjects &&
         layer->m_undoObjects->count() > 0
@@ -85,10 +204,8 @@ void createRectangle(
 
     float segmentLength = length(end - start);
 
-    if (segmentLength < 0.01f) return;
+    if (segmentLength < 0.5f) return;
 
-    // Один и тот же normal на обоих концах:
-    // получаем настоящий прямоугольник без перекоса.
     cocos2d::CCPoint normal = ccp(
         -direction.y * halfWidth,
         direction.x * halfWidth
@@ -97,21 +214,11 @@ void createRectangle(
     auto extendedStart = start - direction * overlap;
     auto extendedEnd = end + direction * overlap;
 
-    auto p1 = extendedStart + normal;
-    auto p2 = extendedStart - normal;
+    auto center = (extendedStart + extendedEnd) / 2.f;
 
-    float rectangleWidth = length(p2 - p1);
+    float rectangleWidth = halfWidth * 2.f;
     float rectangleHeight =
         segmentLength + overlap * 2.f;
-
-    if (
-        rectangleWidth < 0.5f ||
-        rectangleHeight < 0.5f
-    ) {
-        return;
-    }
-
-    auto center = (extendedStart + extendedEnd) / 2.f;
 
     float directionAngle = std::atan2(
         direction.y,
@@ -181,26 +288,25 @@ void draw(
 
     const float halfWidth = width * 0.5f;
 
-    // Уменьшенное перекрытие:
-    // сегменты соприкасаются, но почти не заходят друг на друга.
-    const float overlap = std::clamp(
-        width * 0.025f,
-        0.35f,
-        0.8f
+    // Чем шире кисть, тем сильнее можно упростить траекторию.
+    // Это не меняет размер штриха, только удаляет лишние точки.
+    const float simplifyTolerance = std::clamp(
+        width * 0.15f,
+        2.5f,
+        5.f
     );
 
-    std::vector<cocos2d::CCPoint> points;
-    points.reserve(inputPoints.size());
+    // Минимальное перекрытие оставлено только для закрытия стыков.
+    const float overlap = std::clamp(
+        width * 0.012f,
+        0.2f,
+        0.5f
+    );
 
-    // Удаляем только практически совпадающие точки.
-    for (auto const& point : inputPoints) {
-        if (
-            points.empty() ||
-            points.back().getDistance(point) > 0.5f
-        ) {
-            points.push_back(point);
-        }
-    }
+    auto points = simplifyPath(
+        inputPoints,
+        simplifyTolerance
+    );
 
     if (points.empty()) return;
 
@@ -230,14 +336,14 @@ void draw(
             segmentCount
         );
 
-        // Сначала вычисляем все направления.
         for (size_t i = 0; i < segmentCount; ++i) {
             directions[i] = normalize(
                 points[i + 1] - points[i]
             );
         }
 
-        // Прямоугольные сегменты.
+        // Один вытянутый прямоугольник на каждый
+        // оставшийся после упрощения участок линии.
         for (size_t i = 0; i < segmentCount; ++i) {
             if (length(directions[i]) <= 0.0001f) {
                 continue;
@@ -253,7 +359,7 @@ void draw(
             );
         }
 
-        // Закруглённые окончания штриха.
+        // Закруглённые окончания всего штриха.
         createCircle(
             layer,
             points.front(),
@@ -268,7 +374,13 @@ void draw(
             created
         );
 
-        // Соединения на поворотах.
+        // Соединения только на заметных поворотах.
+        // Мелкие изменения направления больше не создают
+        // дополнительные объекты на каждом шаге пальца.
+        constexpr float MIN_CORNER_ANGLE = 15.f;
+        constexpr float MIN_CORNER_ANGLE_RAD =
+            MIN_CORNER_ANGLE * PI / 180.f;
+
         for (size_t i = 1; i + 1 < points.size(); ++i) {
             auto const& previous = directions[i - 1];
             auto const& next = directions[i];
@@ -285,7 +397,7 @@ void draw(
                 dot(previous, next)
             );
 
-            if (std::abs(turn) > PI / 90.f) {
+            if (std::abs(turn) >= MIN_CORNER_ANGLE_RAD) {
                 createCircle(
                     layer,
                     points[i],
@@ -310,13 +422,12 @@ void draw(
 
     if (objects->count() == 0) return;
 
-    // Настоящий Link Controls для всего одного штриха.
-    // Прямоугольники, окончания и соединения входят в одну группу.
+    // Весь штрих связывается в одну группу.
     if (objects->count() > 1) {
         layer->groupStickyObjects(objects);
     }
 
-    // Один Undo для всего созданного штриха.
+    // Один Undo для всего штриха.
     layer->m_undoObjects->addObject(
         UndoObject::createWithArray(
             objects,
