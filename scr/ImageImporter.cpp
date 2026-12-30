@@ -5,20 +5,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <limits>
-#include <map>
-#include <numeric>
-#include <queue>
-#include <utility>
-#include <unordered_map>
 #include <vector>
 
 using namespace geode::prelude;
 
 namespace image_importer {
-
-void cancelPreview();
-void updatePreview();
 
 namespace {
 
@@ -178,6 +169,7 @@ void removeBorder(Image& image) {
     if (ref.a < 0.05f) return;
 
     std::vector<int> queue;
+
     std::vector<bool> visited(
         static_cast<std::size_t>(image.width) * image.height,
         false
@@ -193,6 +185,7 @@ void removeBorder(Image& image) {
         if (visited[index]) return;
 
         Color c = pixel(image, x, y);
+
         float dr = c.r - ref.r;
         float dg = c.g - ref.g;
         float db = c.b - ref.b;
@@ -224,7 +217,9 @@ void removeBorder(Image& image) {
         int x = index % image.width;
         int y = index / image.width;
 
-        image.pixels[static_cast<std::size_t>(index) * 4 + 3] = 0;
+        image.pixels[
+            static_cast<std::size_t>(index) * 4 + 3
+        ] = 0;
 
         for (int d = 0; d < 4; ++d) {
             add(x + dx[d], y + dy[d]);
@@ -238,6 +233,11 @@ Color averageTriangleColor(
     Point const& b,
     Point const& c
 ) {
+    auto cross = [](Point const& p1, Point const& p2, Point const& p) {
+        return (p2.x - p1.x) * (p.y - p1.y)
+             - (p2.y - p1.y) * (p.x - p1.x);
+    };
+
     int minX = std::clamp(
         static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))),
         0,
@@ -262,14 +262,9 @@ Color averageTriangleColor(
         image.height - 1
     );
 
-    auto cross = [](Point const& p1, Point const& p2, Point const& p) {
-        return (p2.x - p1.x) * (p.y - p1.y)
-             - (p2.y - p1.y) * (p.x - p1.x);
-    };
+    double area = cross(a, b, c);
 
-    double signedArea = cross(a, b, c);
-
-    if (std::abs(signedArea) < 0.000001) {
+    if (std::abs(area) < 0.000001) {
         return pixel(
             image,
             static_cast<int>((a.x + b.x + c.x) / 3.0),
@@ -285,13 +280,13 @@ Color averageTriangleColor(
 
     for (int y = minY; y <= maxY; ++y) {
         for (int x = minX; x <= maxX; ++x) {
-            Point sample{x + 0.5, y + 0.5};
+            Point p{x + 0.5, y + 0.5};
 
-            double c1 = cross(a, b, sample);
-            double c2 = cross(b, c, sample);
-            double c3 = cross(c, a, sample);
+            double c1 = cross(a, b, p);
+            double c2 = cross(b, c, p);
+            double c3 = cross(c, a, p);
 
-            bool inside = signedArea > 0.0
+            bool inside = area > 0.0
                 ? (c1 >= -0.0001 && c2 >= -0.0001 && c3 >= -0.0001)
                 : (c1 <= 0.0001 && c2 <= 0.0001 && c3 <= 0.0001);
 
@@ -330,318 +325,35 @@ double colorDistance(Color const& a, Color const& b) {
     double dr = a.r - b.r;
     double dg = a.g - b.g;
     double db = a.b - b.b;
-    double da = (a.a - b.a) * 255.0;
 
-    return std::sqrt(
-        dr * dr + dg * dg + db * db + da * da * 2.0
-    );
+    return std::sqrt(dr * dr + dg * dg + db * db);
 }
 
 // ------------------------------------------------------------
-// Global adaptive triangulation
+// Continuous triangular mesh
 // ------------------------------------------------------------
 
-struct MeshTriangle {
-    int a = 0;
-    int b = 0;
-    int c = 0;
-};
-
-struct MeshCandidate {
-    Point point;
-    double score = 0.0;
-};
-
-bool circumcircleContains(
-    Point const& a,
-    Point const& b,
-    Point const& c,
-    Point const& p
-) {
-    double ax = a.x - p.x;
-    double ay = a.y - p.y;
-    double bx = b.x - p.x;
-    double by = b.y - p.y;
-    double cx = c.x - p.x;
-    double cy = c.y - p.y;
-
-    double determinant =
-        (ax * ax + ay * ay) * (bx * cy - cx * by) -
-        (bx * bx + by * by) * (ax * cy - cx * ay) +
-        (cx * cx + cy * cy) * (ax * by - bx * ay);
-
-    double orientation =
-        (b.x - a.x) * (c.y - a.y) -
-        (b.y - a.y) * (c.x - a.x);
-
-    return orientation >= 0.0
-        ? determinant >= -0.0000001
-        : determinant <= 0.0000001;
+std::uint32_t hashValue(std::uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7feb352d;
+    x ^= x >> 15;
+    x *= 0x846ca68b;
+    x ^= x >> 16;
+    return x;
 }
 
-void addMeshEdge(
-    std::map<std::pair<int, int>, int>& edges,
-    int a,
-    int b
-) {
-    if (a > b) std::swap(a, b);
-    ++edges[{a, b}];
-}
+double randomSigned(int x, int y, int seed) {
+    std::uint32_t value =
+        static_cast<std::uint32_t>(x) * 73856093u ^
+        static_cast<std::uint32_t>(y) * 19349663u ^
+        static_cast<std::uint32_t>(seed) * 83492791u;
 
-struct IndexedMeshTriangle {
-    MeshTriangle triangle;
-    double circleX = 0.0;
-    double circleY = 0.0;
-    double circleRadiusSquared = 0.0;
-    bool active = true;
-};
+    value = hashValue(value);
 
-std::vector<MeshTriangle> triangulatePoints(
-    std::vector<Point> const& input,
-    int imageWidth,
-    int imageHeight
-) {
-    std::vector<MeshTriangle> result;
-
-    if (input.size() < 3 || imageWidth <= 0 || imageHeight <= 0) {
-        return result;
-    }
-
-    std::vector<Point> points = input;
-    const int originalCount = static_cast<int>(points.size());
-
-    double span = static_cast<double>(
-        std::max(imageWidth, imageHeight)
-    );
-
-    double cx = imageWidth * 0.5;
-    double cy = imageHeight * 0.5;
-    double radius = std::max(10.0, span * 16.0);
-
-    points.push_back({cx - radius * 2.0, cy - radius});
-    points.push_back({cx, cy + radius * 2.0});
-    points.push_back({cx + radius * 2.0, cy - radius});
-
-    constexpr int GRID_X = 32;
-    constexpr int GRID_Y = 32;
-
-    std::array<std::vector<int>, GRID_X * GRID_Y> buckets;
-    std::vector<IndexedMeshTriangle> triangles;
-
-    triangles.reserve(
-        static_cast<std::size_t>(originalCount) * 3
-    );
-
-    auto bucketX = [&](double x) {
-        return std::clamp(
-            static_cast<int>(x * GRID_X / imageWidth),
-            0,
-            GRID_X - 1
-        );
-    };
-
-    auto bucketY = [&](double y) {
-        return std::clamp(
-            static_cast<int>(y * GRID_Y / imageHeight),
-            0,
-            GRID_Y - 1
-        );
-    };
-
-    auto addTriangle = [&](MeshTriangle triangle) {
-        Point const& a = points[triangle.a];
-        Point const& b = points[triangle.b];
-        Point const& c = points[triangle.c];
-
-        double denominator =
-            2.0 * (
-                a.x * (b.y - c.y) +
-                b.x * (c.y - a.y) +
-                c.x * (a.y - b.y)
-            );
-
-        if (std::abs(denominator) < 0.0000001) return;
-
-        double aa = a.x * a.x + a.y * a.y;
-        double bb = b.x * b.x + b.y * b.y;
-        double cc = c.x * c.x + c.y * c.y;
-
-        double ux = (
-            aa * (b.y - c.y) +
-            bb * (c.y - a.y) +
-            cc * (a.y - b.y)
-        ) / denominator;
-
-        double uy = (
-            aa * (c.x - b.x) +
-            bb * (a.x - c.x) +
-            cc * (b.x - a.x)
-        ) / denominator;
-
-        double dx = ux - a.x;
-        double dy = uy - a.y;
-        double radiusSquared = dx * dx + dy * dy;
-
-        int id = static_cast<int>(triangles.size());
-
-        triangles.push_back({
-            triangle,
-            ux,
-            uy,
-            radiusSquared,
-            true
-        });
-
-        double circleRadius = std::sqrt(radiusSquared);
-
-        double minX = std::max(0.0, ux - circleRadius);
-        double maxX = std::min(
-            static_cast<double>(imageWidth),
-            ux + circleRadius
-        );
-
-        double minY = std::max(0.0, uy - circleRadius);
-        double maxY = std::min(
-            static_cast<double>(imageHeight),
-            uy + circleRadius
-        );
-
-        if (minX > maxX || minY > maxY) return;
-
-        int bx0 = bucketX(minX);
-        int bx1 = bucketX(maxX);
-        int by0 = bucketY(minY);
-        int by1 = bucketY(maxY);
-
-        for (int by = by0; by <= by1; ++by) {
-            for (int bx = bx0; bx <= bx1; ++bx) {
-                buckets[by * GRID_X + bx].push_back(id);
-            }
-        }
-    };
-
-    addTriangle({
-        originalCount,
-        originalCount + 1,
-        originalCount + 2
-    });
-
-    for (int pointIndex = 0; pointIndex < originalCount; ++pointIndex) {
-        Point const& point = points[pointIndex];
-
-        auto& candidates = buckets[
-            bucketY(point.y) * GRID_X + bucketX(point.x)
-        ];
-
-        std::map<std::pair<int, int>, int> boundary;
-
-        for (int id : candidates) {
-            auto& record = triangles[id];
-
-            if (!record.active) continue;
-
-            double dx = point.x - record.circleX;
-            double dy = point.y - record.circleY;
-
-            if (
-                dx * dx + dy * dy >
-                record.circleRadiusSquared + 0.0001
-            ) {
-                continue;
-            }
-
-            auto const& t = record.triangle;
-
-            if (!circumcircleContains(
-                points[t.a],
-                points[t.b],
-                points[t.c],
-                point
-            )) {
-                continue;
-            }
-
-            record.active = false;
-
-            addMeshEdge(boundary, t.a, t.b);
-            addMeshEdge(boundary, t.b, t.c);
-            addMeshEdge(boundary, t.c, t.a);
-        }
-
-        if (boundary.empty()) continue;
-
-        for (auto const& edge : boundary) {
-            if (edge.second != 1) continue;
-
-            int a = edge.first.first;
-            int b = edge.first.second;
-
-            double area =
-                (points[b].x - points[a].x) *
-                    (point.y - points[a].y) -
-                (points[b].y - points[a].y) *
-                    (point.x - points[a].x);
-
-            if (std::abs(area) < 0.0001) continue;
-
-            if (area > 0.0) {
-                addTriangle({a, b, pointIndex});
-            }
-            else {
-                addTriangle({b, a, pointIndex});
-            }
-        }
-    }
-
-    result.reserve(
-        static_cast<std::size_t>(originalCount) * 2
-    );
-
-    for (auto const& record : triangles) {
-        if (!record.active) continue;
-
-        auto const& t = record.triangle;
-
-        if (
-            t.a >= originalCount ||
-            t.b >= originalCount ||
-            t.c >= originalCount
-        ) continue;
-
-        result.push_back(t);
-    }
-
-    return result;
-}
-
-Color smoothedPixel(Image const& image, int x, int y) {
-    double r = 0.0;
-    double g = 0.0;
-    double b = 0.0;
-    double a = 0.0;
-    int count = 0;
-
-    for (int oy = -1; oy <= 1; ++oy) {
-        for (int ox = -1; ox <= 1; ++ox) {
-            Color c = pixel(image, x + ox, y + oy);
-
-            r += c.r;
-            g += c.g;
-            b += c.b;
-            a += c.a;
-
-            ++count;
-        }
-    }
-
-    double inv = 1.0 / count;
-
-    return {
-        static_cast<float>(r * inv),
-        static_cast<float>(g * inv),
-        static_cast<float>(b * inv),
-        static_cast<float>(a * inv)
-    };
+    return (
+        static_cast<double>(value) /
+        static_cast<double>(UINT32_MAX)
+    ) * 2.0 - 1.0;
 }
 
 void buildMesh(Image const& image, int requested) {
@@ -649,244 +361,131 @@ void buildMesh(Image const& image, int requested) {
 
     if (image.width <= 0 || image.height <= 0) return;
 
-    requested = std::max(2, requested);
+    requested = std::clamp(requested, 500, 24000);
 
-    // Approximately two triangles are produced per input vertex.
-    // The slider value is the actual upper budget, without a hidden cap.
-    const int pointBudget = std::max(3, requested / 2);
+    const double aspect =
+        static_cast<double>(image.width) / image.height;
 
-    double imageArea =
-        static_cast<double>(image.width) * image.height;
+    // Each rectangular cell produces exactly two triangles.
+    // The grid dimensions are selected from the requested triangle count.
+    const int targetCells = std::max(1, requested / 2);
 
-    // Fractional spacing lets the density change continuously with the slider.
-    double spacing = std::clamp(
-        std::sqrt(
-            imageArea / std::max(1.0, pointBudget * 0.42)
-        ),
-        1.0,
-        48.0
+    int columns = std::max(
+        1,
+        static_cast<int>(
+            std::round(std::sqrt(targetCells * aspect))
+        )
     );
 
-    const double minSpacing = std::max(0.35, spacing * 0.25);
-    const double minSpacingSquared = minSpacing * minSpacing;
+    int rows = std::max(
+        1,
+        static_cast<int>(
+            std::ceil(
+                static_cast<double>(targetCells) / columns
+            )
+        )
+    );
 
-    std::vector<Point> points;
-    points.reserve(pointBudget);
+    // Keep the total mesh close to the slider value.
+    while (
+        columns > 1 &&
+        2 * (columns - 1) * rows >= requested
+    ) {
+        --columns;
+    }
 
-    // Spatial hash prevents the duplicate-point check from becoming quadratic.
-    const double hashCellSize = minSpacing;
+    while (
+        rows > 1 &&
+        2 * columns * (rows - 1) >= requested
+    ) {
+        --rows;
+    }
 
-    std::unordered_map<
-        std::uint64_t,
-        std::vector<int>
-    > pointBuckets;
+    const double stepX =
+        static_cast<double>(image.width) / columns;
 
-    auto hashKey = [](int x, int y) -> std::uint64_t {
-        return (
-            static_cast<std::uint64_t>(
-                static_cast<std::uint32_t>(x)
-            ) << 32
-        ) | static_cast<std::uint32_t>(y);
+    const double stepY =
+        static_cast<double>(image.height) / rows;
+
+    std::vector<Point> vertices(
+        static_cast<std::size_t>(columns + 1) * (rows + 1)
+    );
+
+    auto index = [&](int x, int y) {
+        return y * (columns + 1) + x;
     };
 
-    auto addPoint = [&](Point p) {
-        if (
-            points.size() >=
-            static_cast<std::size_t>(pointBudget)
-        ) {
-            return false;
-        }
+    // All cells use the same vertex array.
+    // Therefore adjacent triangles always share exactly the same edge.
+    for (int y = 0; y <= rows; ++y) {
+        for (int x = 0; x <= columns; ++x) {
+            Point p {
+                x * stepX,
+                y * stepY
+            };
 
-        p.x = std::clamp(
-            p.x,
-            0.0,
-            static_cast<double>(image.width)
-        );
+            // Keep the image boundary perfectly straight.
+            // Only inner vertices are displaced.
+            if (
+                x > 0 && x < columns &&
+                y > 0 && y < rows
+            ) {
+                double jitterX = randomSigned(x, y, 17);
+                double jitterY = randomSigned(x, y, 83);
 
-        p.y = std::clamp(
-            p.y,
-            0.0,
-            static_cast<double>(image.height)
-        );
-
-        int cellX = static_cast<int>(
-            std::floor(p.x / hashCellSize)
-        );
-
-        int cellY = static_cast<int>(
-            std::floor(p.y / hashCellSize)
-        );
-
-        for (int oy = -1; oy <= 1; ++oy) {
-            for (int ox = -1; ox <= 1; ++ox) {
-                auto it = pointBuckets.find(
-                    hashKey(cellX + ox, cellY + oy)
-                );
-
-                if (it == pointBuckets.end()) continue;
-
-                for (int index : it->second) {
-                    double dx = points[index].x - p.x;
-                    double dy = points[index].y - p.y;
-
-                    if (
-                        dx * dx + dy * dy <
-                        minSpacingSquared
-                    ) {
-                        return false;
-                    }
-                }
+                // Small controlled irregularity creates a low-poly look
+                // without allowing neighboring cells to separate.
+                p.x += jitterX * stepX * 0.22;
+                p.y += jitterY * stepY * 0.22;
             }
-        }
 
-        int index = static_cast<int>(points.size());
-
-        points.push_back(p);
-        pointBuckets[hashKey(cellX, cellY)].push_back(index);
-
-        return true;
-    };
-
-    // Preserve the complete rectangular image boundary.
-    addPoint({0.0, 0.0});
-    addPoint({static_cast<double>(image.width), 0.0});
-
-    addPoint({
-        static_cast<double>(image.width),
-        static_cast<double>(image.height)
-    });
-
-    addPoint({0.0, static_cast<double>(image.height)});
-
-    for (
-        double x = spacing;
-        x < image.width;
-        x += spacing
-    ) {
-        addPoint({x, 0.0});
-
-        addPoint({
-            x,
-            static_cast<double>(image.height)
-        });
-    }
-
-    for (
-        double y = spacing;
-        y < image.height;
-        y += spacing
-    ) {
-        addPoint({0.0, y});
-
-        addPoint({
-            static_cast<double>(image.width),
-            y
-        });
-    }
-
-    // Broad scaffold: large connected triangles cover calm areas.
-    for (
-        double y = spacing * 0.5;
-        y < image.height &&
-            points.size() < static_cast<std::size_t>(pointBudget);
-        y += spacing
-    ) {
-        for (
-            double x = spacing * 0.5;
-            x < image.width &&
-                points.size() < static_cast<std::size_t>(pointBudget);
-            x += spacing
-        ) {
-            addPoint({x, y});
+            vertices[index(x, y)] = p;
         }
     }
 
-    // Refine only around strong, smoothed color transitions.
-    std::vector<MeshCandidate> candidates;
-
-    candidates.reserve(
-        static_cast<std::size_t>(image.width) *
-        image.height / 9
+    g_state.triangles.reserve(
+        static_cast<std::size_t>(columns) * rows * 2
     );
 
-    for (int y = 2; y < image.height - 2; y += 3) {
-        for (int x = 2; x < image.width - 2; x += 3) {
-            Color left = smoothedPixel(image, x - 1, y);
-            Color right = smoothedPixel(image, x + 1, y);
-            Color top = smoothedPixel(image, x, y - 1);
-            Color bottom = smoothedPixel(image, x, y + 1);
-
-            double horizontal = colorDistance(left, right);
-            double vertical = colorDistance(top, bottom);
-
-            double score = std::max(horizontal, vertical);
-
-            if (score < 34.0) continue;
-
-            candidates.push_back({
-                {x + 0.5, y + 0.5},
-                score
-            });
-        }
-    }
-
-    std::sort(
-        candidates.begin(),
-        candidates.end(),
-        [](MeshCandidate const& a, MeshCandidate const& b) {
-            return a.score > b.score;
-        }
-    );
-
-    for (auto const& candidate : candidates) {
-        if (
-            points.size() >=
-            static_cast<std::size_t>(pointBudget)
-        ) {
-            break;
-        }
-
-        addPoint(candidate.point);
-    }
-
-    // One global Delaunay mesh: neighboring triangles share vertices and edges.
-    auto mesh = triangulatePoints(
-        points,
-        image.width,
-        image.height
-    );
-
-    for (auto const& item : mesh) {
-        Triangle triangle;
-
-        triangle.p = {
-            points[item.a],
-            points[item.b],
-            points[item.c]
-        };
-
+    auto addTriangle = [&](Point a, Point b, Point c) {
         double area = std::abs(
-            (triangle.p[1].x - triangle.p[0].x) *
-                (triangle.p[2].y - triangle.p[0].y) -
-            (triangle.p[1].y - triangle.p[0].y) *
-                (triangle.p[2].x - triangle.p[0].x)
+            (b.x - a.x) * (c.y - a.y) -
+            (b.y - a.y) * (c.x - a.x)
         ) * 0.5;
 
-        if (area < 1.0) continue;
+        if (area < 0.0001) return;
 
-        triangle.color = averageTriangleColor(
-            image,
-            triangle.p[0],
-            triangle.p[1],
-            triangle.p[2]
-        );
+        Triangle triangle;
+
+        triangle.p = {a, b, c};
+        triangle.color = averageTriangleColor(image, a, b, c);
 
         g_state.triangles.push_back(triangle);
+    };
+
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < columns; ++x) {
+            Point tl = vertices[index(x, y)];
+            Point tr = vertices[index(x + 1, y)];
+            Point bl = vertices[index(x, y + 1)];
+            Point br = vertices[index(x + 1, y + 1)];
+
+            // Alternating diagonals avoid the appearance of a
+            // uniform pixel grid while preserving complete coverage.
+            if ((x + y) % 2 == 0) {
+                addTriangle(tl, tr, br);
+                addTriangle(tl, br, bl);
+            }
+            else {
+                addTriangle(tl, tr, bl);
+                addTriangle(tr, br, bl);
+            }
+        }
     }
 }
 
 // ------------------------------------------------------------
-// Existing preview, deformation and object creation
+// Preview and deformation
 // ------------------------------------------------------------
 
 Point transformPoint(Point const& p) {
@@ -951,8 +550,11 @@ Point transformPoint(Point const& p) {
     };
 
     for (int i = 0; i < 4; ++i) {
-        result.x += (g_state.box[i + 4].x - mids[i].x) * weights[i];
-        result.y += (g_state.box[i + 4].y - mids[i].y) * weights[i];
+        result.x +=
+            (g_state.box[i + 4].x - mids[i].x) * weights[i];
+
+        result.y +=
+            (g_state.box[i + 4].y - mids[i].y) * weights[i];
     }
 
     return result;
@@ -1007,14 +609,19 @@ void drawTransformBox(CCDrawNode* node) {
     auto inner = ccc4f(1.f, 1.f, 1.f, 1.f);
 
     for (int i = 0; i < 8; ++i) {
-        Point a = g_state.box[order[i]] + g_state.translation;
-        Point b = g_state.box[order[(i + 1) % 8]] + g_state.translation;
+        Point a =
+            g_state.box[order[i]] + g_state.translation;
+
+        Point b =
+            g_state.box[order[(i + 1) % 8]] +
+            g_state.translation;
 
         drawLine(node, a, b, frame, 2.2f);
     }
 
     for (auto p : g_state.box) {
         p = p + g_state.translation;
+
         node->drawDot(ccp(p.x, p.y), HANDLE_RADIUS, outer);
         node->drawDot(ccp(p.x, p.y), 6.f, inner);
     }
@@ -1064,6 +671,10 @@ void drawMesh(CCDrawNode* node) {
 
     drawTransformBox(node);
 }
+
+// ------------------------------------------------------------
+// Game object creation
+// ------------------------------------------------------------
 
 void dropLastUndo(LevelEditorLayer* editor) {
     if (
