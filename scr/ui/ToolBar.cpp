@@ -13,6 +13,7 @@
 #include "../FillTool.hpp"
 #include "../ShapePresets.hpp"
 #include "../DropperTool.hpp"
+#include "../ReferenceImage.hpp"
 
 #include "../tools/LassoToolUI.hpp"
 #include "../tools/ShapePresetsUI.hpp"
@@ -36,9 +37,7 @@ namespace art_studio_ui {
                 &background
             );
 
-            if (!button) {
-                return;
-            }
+            if (!button) return;
 
             if (std::string(id) == "allium-plus-object-brush") {
                 g_brushButtonBackground = background;
@@ -59,41 +58,40 @@ namespace art_studio_ui {
             buttons.push_back(button);
         };
 
-        // SETTINGS
-
         addButton(
             "Settings.png"_spr,
             "allium-plus-brush-settings",
             [](CCMenuItemSpriteExtra*) {
+                reference_tool::setActive(false);
+
                 if (auto popup = ArtStudioSettingsPopup::create()) {
                     popup->show();
                 }
             }
         );
 
-        // OBJECT SETTINGS
-
         addButton(
             "ParameterTool.png"_spr,
             "allium-plus-object-settings",
             [](CCMenuItemSpriteExtra*) {
+                reference_tool::setActive(false);
+
                 if (auto popup = ArtStudioPopup::create()) {
                     popup->show();
                 }
             }
         );
 
-        // OBJECT BRUSH
-
         addButton(
             "BrushTool.png"_spr,
             "allium-plus-object-brush",
             [](CCMenuItemSpriteExtra*) {
+                reference_tool::setActive(false);
+
                 g_brushSource = static_cast<BrushSource>(
                     std::clamp(
                         Mod::get()->getSavedValue<int>(
-                            "brush-source",
-                            0
+                            "brush-source", 0
                         ),
                         0,
                         1
@@ -103,8 +101,7 @@ namespace art_studio_ui {
                 g_brushMode = static_cast<BrushMode>(
                     std::clamp(
                         Mod::get()->getSavedValue<int>(
-                            "brush-mode",
-                            0
+                            "brush-mode", 0
                         ),
                         0,
                         3
@@ -113,8 +110,7 @@ namespace art_studio_ui {
 
                 g_geometryBrushWidth = std::clamp(
                     Mod::get()->getSavedValue<float>(
-                        "brush-geometry-width",
-                        30.f
+                        "brush-geometry-width", 30.f
                     ),
                     3.f,
                     300.f
@@ -128,7 +124,6 @@ namespace art_studio_ui {
                         if (auto popup = ObjectBrushPopup::create()) {
                             popup->show();
                         }
-
                         return;
                     }
                 }
@@ -141,28 +136,27 @@ namespace art_studio_ui {
             }
         );
 
-        // SHAPE EDITOR
-
         addButton(
             "PolygonTool.png"_spr,
             "allium-plus-shape-editor",
             [](CCMenuItemSpriteExtra*) {
+                reference_tool::setActive(false);
+
                 if (auto popup = ShapeEditorPopup::create()) {
                     popup->show();
                 }
             }
         );
 
-        // SHAPE PRESETS
-
         addButton(
             "ShapeTool.png"_spr,
             "allium-plus-shape-presets",
             [](CCMenuItemSpriteExtra*) {
+                reference_tool::setActive(false);
+
                 if (shape_presets::isActive()) {
                     shape_presets::setActive(false);
                     shape_presets::cancel();
-
                     updatePresetButtonVisual();
                     return;
                 }
@@ -175,12 +169,12 @@ namespace art_studio_ui {
             }
         );
 
-        // LASSO TOOL
-
         addButton(
             "LassoTool.png"_spr,
             "allium-plus-lasso-tool",
             [](CCMenuItemSpriteExtra*) {
+                reference_tool::setActive(false);
+
                 bool enable = !lasso_tool::isActive();
 
                 if (enable) {
@@ -189,7 +183,6 @@ namespace art_studio_ui {
                     updateBrushButtonVisual();
 
                     dropper_tool::setActive(false);
-
                     lasso_tool::setActive(false);
                     fill_tool::setActive(false);
 
@@ -205,12 +198,12 @@ namespace art_studio_ui {
             }
         );
 
-        // FILL TOOL
-
         addButton(
             "FillTool.png"_spr,
             "allium-plus-fill-tool",
             [](CCMenuItemSpriteExtra*) {
+                reference_tool::setActive(false);
+
                 bool enable = !fill_tool::isActive();
 
                 if (enable) {
@@ -232,12 +225,12 @@ namespace art_studio_ui {
             }
         );
 
-        // DROPPER TOOL
-
         addButton(
             "DropperTool.png"_spr,
             "allium-plus-dropper-tool",
             [](CCMenuItemSpriteExtra*) {
+                reference_tool::setActive(false);
+
                 bool enable = !dropper_tool::isActive();
 
                 if (enable) {
@@ -260,7 +253,19 @@ namespace art_studio_ui {
             }
         );
 
-        // IMAGE IMPORTER — INACTIVE PLACEHOLDER
+        // REFERENCE IMAGE — SEPARATE TOOL
+
+        addButton(
+            "ReferenceTool.png"_spr,
+            "allium-plus-reference-image",
+            [](CCMenuItemSpriteExtra*) {
+                reference_tool::buttonPressed(
+                    EditorUI::get()
+                );
+            }
+        );
+
+        // IMAGE IMPORTER — EXISTING PLACEHOLDER
 
         addButton(
             "ImageTool.png"_spr,
@@ -270,12 +275,12 @@ namespace art_studio_ui {
             }
         );
 
-        // TEXT STUDIO
-
         addButton(
             "TextTool.png"_spr,
             "allium-plus-text-studio",
             [](CCMenuItemSpriteExtra*) {
+                reference_tool::setActive(false);
+
                 if (auto popup = TextStudioPopup::create()) {
                     popup->show();
                 }
