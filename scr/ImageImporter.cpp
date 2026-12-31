@@ -17,9 +17,9 @@ namespace image_importer {
 
 namespace {
 
-constexpr int TRIANGLE_ID = 693;
-constexpr int RECTANGLE_ID = 211;
-constexpr int COLOR_ID = 2;
+constexpr int TRIANGLE_ID = 1766;
+constexpr int RECTANGLE_ID = 1767;
+constexpr int COLOR_ID = 999;
 constexpr float HANDLE_RADIUS = 13.f;
 constexpr double PI = 3.14159265358979323846;
 
@@ -447,9 +447,7 @@ std::vector<std::vector<Point>> traceComponent(
             loop.push_back({
                 static_cast<double>(edge.sx),
                 static_cast<double>(edge.sy)
-            });
-
-            if (edge.ex == startX && edge.ey == startY) {
+            });            if (edge.ex == startX && edge.ey == startY) {
                 break;
             }
 
@@ -500,307 +498,74 @@ void buildPolygonMesh(Image const& image, int requested) {
     g_state.triangles.clear();
     g_state.quads.clear();
 
-    if (image.width <= 0 || image.height <= 0) return;
+    if (image.width <= 0 || image.height <= 0) {
+        return;
+    }
 
     requested = std::clamp(requested, 500, 24000);
 
-    const int width = image.width;
-    const int height = image.height;
+    const int cellCount = (requested + 1) / 2;
 
-    const std::size_t count =
-        static_cast<std::size_t>(width) * height;
+    const double aspect =
+        static_cast<double>(image.width) /
+        static_cast<double>(image.height);
 
-    std::vector<Color> samples;
-    samples.reserve(count);
+    const int columns = std::max(
+        1,
+        static_cast<int>(
+            std::round(
+                std::sqrt(cellCount * aspect)
+            )
+        )
+    );
 
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            Color c = pixel(image, x, y);
+    const int rows = std::max(
+        1,
+        static_cast<int>(
+            std::ceil(
+                static_cast<double>(cellCount) / columns
+            )
+        )
+    );
 
-            if (c.a >= 0.08f) {
-                samples.push_back(c);
+    g_state.triangles.reserve(requested);
+
+    int generated = 0;
+
+    for (int y = 0; y < rows && generated < requested; ++y) {
+        for (int x = 0; x < columns && generated < requested; ++x) {
+            const double x0 =
+                static_cast<double>(x) * image.width / columns;
+            const double x1 =
+                static_cast<double>(x + 1) * image.width / columns;
+
+            const double y0 =
+                static_cast<double>(y) * image.height / rows;
+            const double y1 =
+                static_cast<double>(y + 1) * image.height / rows;
+
+            Point a{x0, y0};
+            Point b{x1, y0};
+            Point c{x1, y1};
+            Point d{x0, y1};
+
+            Color firstColor =
+                averageTriangleColor(image, a, b, c);
+
+            addTriangle(a, b, c, firstColor);
+            ++generated;
+
+            if (generated >= requested) {
+                break;
             }
+
+            Color secondColor =
+                averageTriangleColor(image, a, c, d);
+
+            addTriangle(a, c, d, secondColor);
+            ++generated;
         }
     }
-
-    if (samples.empty()) return;
-
-    constexpr int MAX_COLORS = 36;
-
-    std::vector<Color> palette;
-    palette.push_back(samples.front());
-
-    while (
-        palette.size() < MAX_COLORS &&
-        palette.size() < samples.size()
-    ) {
-        double bestDistance = -1.0;
-        Color bestColor = samples.front();
-
-        for (auto const& sample : samples) {
-            double nearest = std::numeric_limits<double>::max();
-
-            for (auto const& center : palette) {
-                nearest = std::min(
-                    nearest,
-                    colorDistanceSq(sample, center)
-                );
-            }
-
-            if (nearest > bestDistance) {
-                bestDistance = nearest;
-                bestColor = sample;
-            }
-        }
-
-        if (bestDistance < 25.0) break;
-
-        palette.push_back(bestColor);
-    }
-
-    std::vector<int> labels(count, -1);
-
-    for (int pass = 0; pass < 5; ++pass) {
-        std::vector<double> sumR(palette.size(), 0.0);
-        std::vector<double> sumG(palette.size(), 0.0);
-        std::vector<double> sumB(palette.size(), 0.0);
-        std::vector<double> sumA(palette.size(), 0.0);
-        std::vector<int> totals(palette.size(), 0);
-
-        for (std::size_t i = 0; i < count; ++i) {
-            Color c = {
-                static_cast<float>(image.pixels[i * 4]),
-                static_cast<float>(image.pixels[i * 4 + 1]),
-                static_cast<float>(image.pixels[i * 4 + 2]),
-                static_cast<float>(image.pixels[i * 4 + 3]) / 255.f
-            };
-
-            if (c.a < 0.08f) {
-                labels[i] = -1;
-                continue;
-            }
-
-            int best = 0;
-            double bestDistance = std::numeric_limits<double>::max();
-
-            for (int p = 0; p < static_cast<int>(palette.size()); ++p) {
-                double d = colorDistanceSq(c, palette[p]);
-
-                if (d < bestDistance) {
-                    bestDistance = d;
-                    best = p;
-                }
-            }
-
-            labels[i] = best;
-
-            sumR[best] += c.r;
-            sumG[best] += c.g;
-            sumB[best] += c.b;
-            sumA[best] += c.a;
-            totals[best]++;
-        }
-
-        for (int p = 0; p < static_cast<int>(palette.size()); ++p) {
-            if (totals[p] == 0) continue;
-
-            double inv = 1.0 / totals[p];
-
-            palette[p] = {
-                static_cast<float>(sumR[p] * inv),
-                static_cast<float>(sumG[p] * inv),
-                static_cast<float>(sumB[p] * inv),
-                static_cast<float>(sumA[p] * inv)
-            };
-        }
-    }
-
-    std::vector<int> components(count, -1);
-    std::vector<Color> componentColors;
-
-    constexpr int dx[] = {1, -1, 0, 0};
-    constexpr int dy[] = {0, 0, 1, -1};
-
-    int componentCount = 0;
-
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            std::size_t start =
-                static_cast<std::size_t>(y) * width + x;
-
-            if (labels[start] < 0 || components[start] >= 0) {
-                continue;
-            }
-
-            int wantedLabel = labels[start];
-
-            std::queue<int> queue;
-            queue.push(static_cast<int>(start));
-            components[start] = componentCount;
-
-            double sumR = 0.0;
-            double sumG = 0.0;
-            double sumB = 0.0;
-            double sumA = 0.0;
-            int total = 0;
-
-            while (!queue.empty()) {
-                int index = queue.front();
-                queue.pop();
-
-                int px = index % width;
-                int py = index / width;
-
-                Color c = pixel(image, px, py);
-
-                sumR += c.r;
-                sumG += c.g;
-                sumB += c.b;
-                sumA += c.a;
-                total++;
-
-                for (int d = 0; d < 4; ++d) {
-                    int nx = px + dx[d];
-                    int ny = py + dy[d];
-
-                    if (
-                        nx < 0 || ny < 0 ||
-                        nx >= width || ny >= height
-                    ) continue;
-
-                    std::size_t ni =
-                        static_cast<std::size_t>(ny) * width + nx;
-
-                    if (
-                        components[ni] >= 0 ||
-                        labels[ni] != wantedLabel
-                    ) continue;
-
-                    components[ni] = componentCount;
-                    queue.push(static_cast<int>(ni));
-                }
-            }
-
-            if (total > 0) {
-                double inv = 1.0 / total;
-
-                componentColors.push_back({
-                    static_cast<float>(sumR * inv),
-                    static_cast<float>(sumG * inv),
-                    static_cast<float>(sumB * inv),
-                    static_cast<float>(sumA * inv)
-                });
-            }
-
-            componentCount++;
-        }
-    }
-
-    // Preserve contour detail even when the object budget is low.
-    // Large epsilon values were collapsing silhouettes into thin shards.
-    double epsilon =
-        0.25 + (24000.0 - requested) / 24000.0 * 1.75;
-
-    epsilon = std::clamp(epsilon, 0.25, 2.0);
-
-    for (int component = 0; component < componentCount; ++component) {
-        auto loops = traceComponent(
-            components,
-            component,
-            width,
-            height
-        );
-
-        if (loops.empty()) continue;
-
-        for (auto& loop : loops) {
-            loop = simplifyLoop(std::move(loop), epsilon);
-        }
-
-        loops.erase(
-            std::remove_if(
-                loops.begin(),
-                loops.end(),
-                [](auto const& loop) {
-                    return loop.size() < 3;
-                }
-            ),
-            loops.end()
-        );
-
-        if (loops.empty()) continue;
-
-        auto largest = std::max_element(
-            loops.begin(),
-            loops.end(),
-            [](auto const& a, auto const& b) {
-                return std::abs(signedArea(a)) <
-                       std::abs(signedArea(b));
-            }
-        );
-
-        std::vector<Point> outer = *largest;
-
-        std::vector<std::vector<std::array<double, 2>>> polygon;
-        polygon.emplace_back();
-
-        for (auto const& p : outer) {
-            polygon[0].push_back({p.x, p.y});
-        }
-
-        for (auto const& loop : loops) {
-            if (&loop == &(*largest)) continue;
-            if (loop.empty()) continue;
-
-            if (pointInPolygon(loop.front(), outer)) {
-                polygon.emplace_back();
-
-                for (auto const& p : loop) {
-                    polygon.back().push_back({p.x, p.y});
-                }
-            }
-        }
-
-        if (polygon[0].size() < 3) continue;
-
-        std::vector<std::uint32_t> indices;
-
-        try {
-            indices = mapbox::earcut<std::uint32_t>(polygon);
-        }
-        catch (...) {
-            continue;
-        }
-
-        Color color = componentColors[component];
-
-        for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
-            auto getPoint = [&](std::uint32_t index) {
-                std::size_t offset = index;
-
-                for (auto const& ring : polygon) {
-                    if (offset < ring.size()) {
-                        return Point{
-                            ring[offset][0],
-                            ring[offset][1]
-                        };
-                    }
-
-                    offset -= ring.size();
-                }
-
-                return Point{};
-            };
-
-            Point a = getPoint(indices[i]);
-            Point b = getPoint(indices[i + 1]);
-            Point c = getPoint(indices[i + 2]);
-
-            addTriangle(a, b, c, color);
-        }
-    }
-
-
 }
 
 std::uint32_t hashValue(std::uint32_t x) {
@@ -1130,8 +895,7 @@ void drawTransformBox(CCDrawNode* node) {
 
     Point center {
         (g_state.box[0].x + g_state.box[1].x +
-         g_state.box[2].x + g_state.box[3].x) * 0.25 +
-            g_state.translation.x,
+         g_state.box[2].x + g_state.box[3].x) * 0.25 +            g_state.translation.x,
 
         (g_state.box[0].y + g_state.box[1].y +
          g_state.box[2].y + g_state.box[3].y) * 0.25 +
@@ -1433,7 +1197,9 @@ bool createSquare(
     created->addObject(object);
 
     return true;
-}bool setupPreview(
+}
+
+bool setupPreview(
     LevelEditorLayer* editor,
     Image image,
     int count,
@@ -1500,9 +1266,7 @@ bool createSquare(
     updatePreview();
 
     return true;
-}
-
-} // namespace
+}} // namespace
 
 bool beginPreview(
     LevelEditorLayer* editorLayer,
@@ -1742,7 +1506,9 @@ geode::Result<int> importImage(
             ? g_state.triangles.size()
             : g_state.quads.size()
     ));
-}bool drawPopupPreview(
+}
+
+bool drawPopupPreview(
     CCDrawNode* node,
     std::vector<std::uint8_t> const& bytes,
     float width,
