@@ -87,9 +87,16 @@ namespace reference_tool {
 
         auto winSize = CCDirector::sharedDirector()->getWinSize();
 
+        // Новые изображения немного смещаем,
+        // чтобы их можно было различать при импорте нескольких файлов.
+        float offset = static_cast<float>(s_images.size() % 6) * 24.f;
+
         sprite->setPosition(
             s_layer->convertToNodeSpace(
-                ccp(winSize.width * 0.5f, winSize.height * 0.5f)
+                ccp(
+                    winSize.width * 0.5f + offset,
+                    winSize.height * 0.5f - offset
+                )
             )
         );
 
@@ -180,6 +187,7 @@ namespace reference_tool {
         if (!hasSelection()) return;
 
         opacity = std::clamp(opacity, 0, 255);
+
         s_images[s_selected]->setOpacity(
             static_cast<GLubyte>(opacity)
         );
@@ -195,10 +203,20 @@ namespace reference_tool {
         }
 
         s_images.erase(s_images.begin() + s_selected);
-        s_selected = -1;
 
+        s_selected = -1;
         s_touchID = -1;
         s_resizing = false;
+    }
+
+    void addMoreImages() {
+        if (!s_layer) return;
+
+        s_active = true;
+        s_touchID = -1;
+        s_resizing = false;
+
+        openPicker();
     }
 
     void buttonPressed(EditorUI* editor) {
@@ -212,6 +230,10 @@ namespace reference_tool {
 
         s_layer = editor->m_editorLayer->m_objectLayer;
 
+        // При открытии настроек оставляем инструмент активным,
+        // чтобы после закрытия можно было сразу двигать изображения.
+        s_active = true;
+
         if (hasSelection()) {
             auto popup = ReferenceImagePopup::create();
 
@@ -222,7 +244,6 @@ namespace reference_tool {
             return;
         }
 
-        s_active = true;
         openPicker();
     }
 
@@ -246,6 +267,7 @@ namespace reference_tool {
         s_selected = -1;
         s_resizing = false;
 
+        // Ищем верхнее изображение под пальцем.
         for (
             int i = static_cast<int>(s_images.size()) - 1;
             i >= 0;
@@ -290,10 +312,18 @@ namespace reference_tool {
                 distance(point, center)
             );
 
+            // Поднимаем выбранное изображение выше остальных.
+            sprite->retain();
+            sprite->removeFromParentAndCleanup(false);
+            s_layer->addChild(sprite, 999901);
+            sprite->release();
+
             return true;
         }
 
+        // Не передаём касание редактору, пока активен Reference Image.
         s_touchID = touch->getID();
+
         return true;
     }
 
@@ -328,6 +358,7 @@ namespace reference_tool {
             sprite->setScale(newScale);
         }
         else {
+            // Перемещение изображения за пальцем.
             auto delta = ccp(
                 point.x - s_touchStart.x,
                 point.y - s_touchStart.y
