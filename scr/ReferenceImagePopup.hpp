@@ -67,7 +67,7 @@ protected:
     }
 
     bool init() {
-        if (!Popup::init(300.f, 210.f)) {
+        if (!Popup::init(340.f, 220.f)) {
             return false;
         }
 
@@ -79,7 +79,7 @@ protected:
         );
 
         m_scaleLabel->setScale(0.32f);
-        m_scaleLabel->setPosition({150.f, 158.f});
+        m_scaleLabel->setPosition({170.f, 170.f});
         m_mainLayer->addChild(m_scaleLabel);
 
         auto scaleSlider = geode::SliderNode::create(
@@ -93,8 +93,8 @@ protected:
             scaleSlider->setMin(0.05f);
             scaleSlider->setMax(8.f);
             scaleSlider->setSnapStep(0.05f);
-            scaleSlider->setContentSize({180.f, 12.f});
-            scaleSlider->setPosition({150.f, 130.f});
+            scaleSlider->setContentSize({200.f, 12.f});
+            scaleSlider->setPosition({170.f, 143.f});
             scaleSlider->setTouchPriority(
                 kCCMenuHandlerPriority - 1
             );
@@ -111,7 +111,7 @@ protected:
         );
 
         m_opacityLabel->setScale(0.32f);
-        m_opacityLabel->setPosition({150.f, 88.f});
+        m_opacityLabel->setPosition({170.f, 105.f});
         m_mainLayer->addChild(m_opacityLabel);
 
         auto opacitySlider = geode::SliderNode::create(
@@ -128,8 +128,8 @@ protected:
             opacitySlider->setMin(0.f);
             opacitySlider->setMax(255.f);
             opacitySlider->setSnapStep(1.f);
-            opacitySlider->setContentSize({180.f, 12.f});
-            opacitySlider->setPosition({150.f, 60.f});
+            opacitySlider->setContentSize({200.f, 12.f});
+            opacitySlider->setPosition({170.f, 78.f});
             opacitySlider->setTouchPriority(
                 kCCMenuHandlerPriority - 1
             );
@@ -142,12 +142,17 @@ protected:
             );
         }
 
-        addButton("DELETE", 75.f, 25.f, [this]() {
+        addButton("ADD IMAGE", 65.f, 30.f, [this]() {
+            this->onClose(nullptr);
+            reference_tool::addMoreImages();
+        });
+
+        addButton("DELETE", 170.f, 30.f, [this]() {
             reference_tool::deleteSelected();
             this->onClose(nullptr);
         });
 
-        addButton("DONE", 225.f, 25.f, [this]() {
+        addButton("DONE", 275.f, 30.f, [this]() {
             this->onClose(nullptr);
         });
 
