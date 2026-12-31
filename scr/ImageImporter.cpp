@@ -17,8 +17,8 @@ namespace image_importer {
 
 namespace {
 
-constexpr int TRIANGLE_ID = 1766;
-constexpr int RECTANGLE_ID = 1767;
+constexpr int TRIANGLE_ID = 693;
+constexpr int RECTANGLE_ID = 211;
 constexpr int COLOR_ID = 999;
 constexpr float HANDLE_RADIUS = 13.f;
 constexpr double PI = 3.14159265358979323846;
