@@ -1,10 +1,14 @@
 #include "ImageImporter.hpp"
 #include "third_party/stb_image.h"
+#include "third_party/earcut.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <queue>
+#include <unordered_map>
 #include <vector>
 
 using namespace geode::prelude;
@@ -16,6 +20,7 @@ namespace {
 constexpr int TRIANGLE_ID = 693;
 constexpr int COLOR_ID = 999;
 constexpr float HANDLE_RADIUS = 13.f;
+constexpr double PI = 3.14159265358979323846;
 
 struct Point {
     double x = 0.0;
@@ -69,6 +74,7 @@ struct State {
 
     int requestedCount = 2400;
     bool removeBackground = false;
+    bool polygonMode = true;
 };
 
 State g_state;
@@ -227,17 +233,601 @@ void removeBorder(Image& image) {
     }
 }
 
+double colorDistanceSq(Color const& a, Color const& b) {
+    double dr = a.r - b.r;
+    double dg = a.g - b.g;
+    double db = a.b - b.b;
+
+    return dr * dr + dg * dg + db * db;
+}
+
+double cross(Point const& a, Point const& b, Point const& c) {
+    return
+        (b.x - a.x) * (c.y - a.y) -
+        (b.y - a.y) * (c.x - a.x);
+}
+
+double signedArea(std::vector<Point> const& polygon) {
+    double area = 0.0;
+
+    for (std::size_t i = 0; i < polygon.size(); ++i) {
+        auto const& a = polygon[i];
+        auto const& b = polygon[(i + 1) % polygon.size()];
+
+        area += a.x * b.y - b.x * a.y;
+    }
+
+    return area * 0.5;
+}
+
+double pointSegmentDistance(
+    Point const& p,
+    Point const& a,
+    Point const& b
+) {
+    double dx = b.x - a.x;
+    double dy = b.y - a.y;
+
+    double lengthSq = dx * dx + dy * dy;
+
+    if (lengthSq < 0.000001) {
+        double px = p.x - a.x;
+        double py = p.y - a.y;
+        return std::sqrt(px * px + py * py);
+    }
+
+    double t = (
+        (p.x - a.x) * dx +
+        (p.y - a.y) * dy
+    ) / lengthSq;
+
+    t = std::clamp(t, 0.0, 1.0);
+
+    double qx = a.x + t * dx;
+    double qy = a.y + t * dy;
+
+    double px = p.x - qx;
+    double py = p.y - qy;
+
+    return std::sqrt(px * px + py * py);
+}
+
+std::vector<Point> simplifyLoop(
+    std::vector<Point> points,
+    double epsilon
+) {
+    if (points.size() < 4) return points;
+
+    bool changed = true;
+
+    while (changed && points.size() > 3) {
+        changed = false;
+
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            std::size_t prev =
+                (i + points.size() - 1) % points.size();
+
+            std::size_t next =
+                (i + 1) % points.size();
+
+            double distance = pointSegmentDistance(
+                points[i],
+                points[prev],
+                points[next]
+            );
+
+            if (distance <= epsilon) {
+                points.erase(points.begin() + i);
+                changed = true;
+                break;
+            }
+        }
+    }
+
+    return points;
+}
+
+bool pointInPolygon(
+    Point const& point,
+    std::vector<Point> const& polygon
+) {
+    bool inside = false;
+
+    if (polygon.size() < 3) return false;
+
+    for (
+        std::size_t i = 0, j = polygon.size() - 1;
+        i < polygon.size();
+        j = i++
+    ) {
+        auto const& a = polygon[i];
+        auto const& b = polygon[j];
+
+        bool intersects =
+            ((a.y > point.y) != (b.y > point.y)) &&
+            (
+                point.x <
+                (b.x - a.x) * (point.y - a.y) /
+                (b.y - a.y) + a.x
+            );
+
+        if (intersects) inside = !inside;
+    }
+
+    return inside;
+}
+
+std::uint64_t vertexKey(int x, int y) {
+    return
+        (static_cast<std::uint64_t>(
+            static_cast<std::uint32_t>(x)
+        ) << 32) |
+        static_cast<std::uint32_t>(y);
+}
+
+struct Edge {
+    int sx;
+    int sy;
+    int ex;
+    int ey;
+    bool used = false;
+};
+
+std::vector<std::vector<Point>> traceComponent(
+    std::vector<int> const& componentMap,
+    int component,
+    int width,
+    int height
+) {
+    std::vector<Edge> edges;
+
+    auto same = [&](int x, int y) {
+        if (
+            x < 0 || y < 0 ||
+            x >= width || y >= height
+        ) return false;
+
+        return componentMap[
+            static_cast<std::size_t>(y) * width + x
+        ] == component;
+    };
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            if (!same(x, y)) continue;
+
+            if (!same(x, y - 1)) {
+                edges.push_back({x, y, x + 1, y});
+            }
+
+            if (!same(x + 1, y)) {
+                edges.push_back({x + 1, y, x + 1, y + 1});
+            }
+
+            if (!same(x, y + 1)) {
+                edges.push_back({x + 1, y + 1, x, y + 1});
+            }
+
+            if (!same(x - 1, y)) {
+                edges.push_back({x, y + 1, x, y});
+            }
+        }
+    }
+
+    std::unordered_map<std::uint64_t, std::vector<int>> starts;
+
+    for (int i = 0; i < static_cast<int>(edges.size()); ++i) {
+        starts[vertexKey(edges[i].sx, edges[i].sy)].push_back(i);
+    }
+
+    std::vector<std::vector<Point>> loops;
+
+    for (int start = 0; start < static_cast<int>(edges.size()); ++start) {
+        if (edges[start].used) continue;
+
+        std::vector<Point> loop;
+
+        int current = start;
+        int startX = edges[start].sx;
+        int startY = edges[start].sy;
+
+        for (std::size_t guard = 0; guard <= edges.size(); ++guard) {
+            Edge& edge = edges[current];
+
+            if (edge.used) break;
+
+            edge.used = true;
+            loop.push_back({
+                static_cast<double>(edge.sx),
+                static_cast<double>(edge.sy)
+            });
+
+            if (edge.ex == startX && edge.ey == startY) {
+                break;
+            }
+
+            auto found = starts.find(vertexKey(edge.ex, edge.ey));
+
+            if (found == starts.end()) break;
+
+            int next = -1;
+
+            for (int candidate : found->second) {
+                if (!edges[candidate].used) {
+                    next = candidate;
+                    break;
+                }
+            }
+
+            if (next < 0) break;
+
+            current = next;
+        }
+
+        if (loop.size() >= 3) {
+            loops.push_back(std::move(loop));
+        }
+    }
+
+    return loops;
+}
+
+void addTriangle(
+    Point a,
+    Point b,
+    Point c,
+    Color color
+) {
+    double area = std::abs(cross(a, b, c)) * 0.5;
+
+    if (area < 0.0001) return;
+
+    Triangle triangle;
+    triangle.p = {a, b, c};
+    triangle.color = color;
+
+    g_state.triangles.push_back(triangle);
+}
+
+void buildPolygonMesh(Image const& image, int requested) {
+    g_state.triangles.clear();
+
+    if (image.width <= 0 || image.height <= 0) return;
+
+    requested = std::clamp(requested, 500, 24000);
+
+    const int width = image.width;
+    const int height = image.height;
+
+    const std::size_t count =
+        static_cast<std::size_t>(width) * height;
+
+    std::vector<Color> samples;
+    samples.reserve(count);
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            Color c = pixel(image, x, y);
+
+            if (c.a >= 0.08f) {
+                samples.push_back(c);
+            }
+        }
+    }
+
+    if (samples.empty()) return;
+
+    // Palette reduction: deterministic farthest-colour initialization,
+    // followed by several k-means refinement passes.
+    constexpr int MAX_COLORS = 36;
+
+    std::vector<Color> palette;
+    palette.push_back(samples.front());
+
+    while (
+        palette.size() < MAX_COLORS &&
+        palette.size() < samples.size()
+    ) {
+        double bestDistance = -1.0;
+        Color bestColor = samples.front();
+
+        for (auto const& sample : samples) {
+            double nearest = std::numeric_limits<double>::max();
+
+            for (auto const& center : palette) {
+                nearest = std::min(
+                    nearest,
+                    colorDistanceSq(sample, center)
+                );
+            }
+
+            if (nearest > bestDistance) {
+                bestDistance = nearest;
+                bestColor = sample;
+            }
+        }
+
+        if (bestDistance < 25.0) break;
+
+        palette.push_back(bestColor);
+    }
+
+    std::vector<int> labels(count, -1);
+
+    for (int pass = 0; pass < 5; ++pass) {
+        std::vector<double> sumR(palette.size(), 0.0);
+        std::vector<double> sumG(palette.size(), 0.0);
+        std::vector<double> sumB(palette.size(), 0.0);
+        std::vector<double> sumA(palette.size(), 0.0);
+        std::vector<int> totals(palette.size(), 0);
+
+        for (std::size_t i = 0; i < count; ++i) {
+            Color c = {
+                static_cast<float>(image.pixels[i * 4]),
+                static_cast<float>(image.pixels[i * 4 + 1]),
+                static_cast<float>(image.pixels[i * 4 + 2]),
+                static_cast<float>(image.pixels[i * 4 + 3]) / 255.f
+            };
+
+            if (c.a < 0.08f) {
+                labels[i] = -1;
+                continue;
+            }
+
+            int best = 0;
+            double bestDistance = std::numeric_limits<double>::max();
+
+            for (int p = 0; p < static_cast<int>(palette.size()); ++p) {
+                double d = colorDistanceSq(c, palette[p]);
+
+                if (d < bestDistance) {
+                    bestDistance = d;
+                    best = p;
+                }
+            }
+
+            labels[i] = best;
+
+            sumR[best] += c.r;
+            sumG[best] += c.g;
+            sumB[best] += c.b;
+            sumA[best] += c.a;
+            totals[best]++;
+        }
+
+        for (int p = 0; p < static_cast<int>(palette.size()); ++p) {
+            if (totals[p] == 0) continue;
+
+            double inv = 1.0 / totals[p];
+
+            palette[p] = {
+                static_cast<float>(sumR[p] * inv),
+                static_cast<float>(sumG[p] * inv),
+                static_cast<float>(sumB[p] * inv),
+                static_cast<float>(sumA[p] * inv)
+            };
+        }
+    }
+
+    // Each connected colour region receives its own contour.
+    std::vector<int> components(count, -1);
+    std::vector<Color> componentColors;
+
+    constexpr int dx[] = {1, -1, 0, 0};
+    constexpr int dy[] = {0, 0, 1, -1};
+
+    int componentCount = 0;
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            std::size_t start =
+                static_cast<std::size_t>(y) * width + x;
+
+            if (labels[start] < 0 || components[start] >= 0) {
+                continue;
+            }
+
+            int wantedLabel = labels[start];
+
+            std::queue<int> queue;
+            queue.push(static_cast<int>(start));
+            components[start] = componentCount;
+
+            double sumR = 0.0;
+            double sumG = 0.0;
+            double sumB = 0.0;
+            double sumA = 0.0;
+            int total = 0;
+
+            while (!queue.empty()) {
+                int index = queue.front();
+                queue.pop();
+
+                int px = index % width;
+                int py = index / width;
+
+                Color c = pixel(image, px, py);
+
+                sumR += c.r;
+                sumG += c.g;
+                sumB += c.b;
+                sumA += c.a;
+                total++;
+
+                for (int d = 0; d < 4; ++d) {
+                    int nx = px + dx[d];
+                    int ny = py + dy[d];
+
+                    if (
+                        nx < 0 || ny < 0 ||
+                        nx >= width || ny >= height
+                    ) continue;
+
+                    std::size_t ni =
+                        static_cast<std::size_t>(ny) * width + nx;
+
+                    if (
+                        components[ni] >= 0 ||
+                        labels[ni] != wantedLabel
+                    ) continue;
+
+                    components[ni] = componentCount;
+                    queue.push(static_cast<int>(ni));
+                }
+            }
+
+            if (total > 0) {
+                double inv = 1.0 / total;
+
+                componentColors.push_back({
+                    static_cast<float>(sumR * inv),
+                    static_cast<float>(sumG * inv),
+                    static_cast<float>(sumB * inv),
+                    static_cast<float>(sumA * inv)
+                });
+            }
+
+            componentCount++;
+        }
+    }
+
+    // Lower slider values mean stronger contour simplification.
+    double epsilon =
+        0.3 + (24000.0 - requested) / 24000.0 * 5.7;
+
+    epsilon = std::clamp(epsilon, 0.3, 6.0);
+
+    for (int component = 0; component < componentCount; ++component) {
+        auto loops = traceComponent(
+            components,
+            component,
+            width,
+            height
+        );
+
+        if (loops.empty()) continue;
+
+        for (auto& loop : loops) {
+            loop = simplifyLoop(std::move(loop), epsilon);
+        }
+
+        loops.erase(
+            std::remove_if(
+                loops.begin(),
+                loops.end(),
+                [](auto const& loop) {
+                    return loop.size() < 3;
+                }
+            ),
+            loops.end()
+        );
+
+        if (loops.empty()) continue;
+
+        // The largest contour is the outer boundary.
+        auto largest = std::max_element(
+            loops.begin(),
+            loops.end(),
+            [](auto const& a, auto const& b) {
+                return std::abs(signedArea(a)) <
+                       std::abs(signedArea(b));
+            }
+        );
+
+        std::vector<Point> outer = *largest;
+
+        std::vector<std::vector<std::array<double, 2>>> polygon;
+        polygon.emplace_back();
+
+        for (auto const& p : outer) {
+            polygon[0].push_back({p.x, p.y});
+        }
+
+        // Other loops inside the outer contour are holes.
+        for (auto const& loop : loops) {
+            if (&loop == &(*largest)) continue;
+            if (loop.empty()) continue;
+
+            if (pointInPolygon(loop.front(), outer)) {
+                polygon.emplace_back();
+
+                for (auto const& p : loop) {
+                    polygon.back().push_back({p.x, p.y});
+                }
+            }
+        }
+
+        if (polygon[0].size() < 3) continue;
+
+        std::vector<std::uint32_t> indices;
+
+        try {
+            indices = mapbox::earcut<std::uint32_t>(polygon);
+        }
+        catch (...) {
+            continue;
+        }
+
+        Color color = componentColors[component];
+
+        for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+            auto getPoint = [&](std::uint32_t index) {
+                // Earcut indices address the concatenated rings.
+                std::size_t offset = index;
+
+                for (auto const& ring : polygon) {
+                    if (offset < ring.size()) {
+                        return Point{
+                            ring[offset][0],
+                            ring[offset][1]
+                        };
+                    }
+
+                    offset -= ring.size();
+                }
+
+                return Point{};
+            };
+
+            Point a = getPoint(indices[i]);
+            Point b = getPoint(indices[i + 1]);
+            Point c = getPoint(indices[i + 2]);
+
+            addTriangle(a, b, c, color);
+        }
+    }
+}
+
+// Original pixel-style triangular mesh.
+std::uint32_t hashValue(std::uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7feb352d;
+    x ^= x >> 15;
+    x *= 0x846ca68b;
+    x ^= x >> 16;
+    return x;
+}
+
+double randomSigned(int x, int y, int seed) {
+    std::uint32_t value =
+        static_cast<std::uint32_t>(x) * 73856093u ^
+        static_cast<std::uint32_t>(y) * 19349663u ^
+        static_cast<std::uint32_t>(seed) * 83492791u;
+
+    value = hashValue(value);
+
+    return (
+        static_cast<double>(value) /
+        static_cast<double>(UINT32_MAX)
+    ) * 2.0 - 1.0;
+}
+
 Color averageTriangleColor(
     Image const& image,
     Point const& a,
     Point const& b,
     Point const& c
 ) {
-    auto cross = [](Point const& p1, Point const& p2, Point const& p) {
-        return (p2.x - p1.x) * (p.y - p1.y)
-             - (p2.y - p1.y) * (p.x - p1.x);
-    };
-
     int minX = std::clamp(
         static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))),
         0,
@@ -263,14 +853,6 @@ Color averageTriangleColor(
     );
 
     double area = cross(a, b, c);
-
-    if (std::abs(area) < 0.000001) {
-        return pixel(
-            image,
-            static_cast<int>((a.x + b.x + c.x) / 3.0),
-            static_cast<int>((a.y + b.y + c.y) / 3.0)
-        );
-    }
 
     double sumR = 0.0;
     double sumG = 0.0;
@@ -321,42 +903,7 @@ Color averageTriangleColor(
     };
 }
 
-double colorDistance(Color const& a, Color const& b) {
-    double dr = a.r - b.r;
-    double dg = a.g - b.g;
-    double db = a.b - b.b;
-
-    return std::sqrt(dr * dr + dg * dg + db * db);
-}
-
-// ------------------------------------------------------------
-// Continuous triangular mesh
-// ------------------------------------------------------------
-
-std::uint32_t hashValue(std::uint32_t x) {
-    x ^= x >> 16;
-    x *= 0x7feb352d;
-    x ^= x >> 15;
-    x *= 0x846ca68b;
-    x ^= x >> 16;
-    return x;
-}
-
-double randomSigned(int x, int y, int seed) {
-    std::uint32_t value =
-        static_cast<std::uint32_t>(x) * 73856093u ^
-        static_cast<std::uint32_t>(y) * 19349663u ^
-        static_cast<std::uint32_t>(seed) * 83492791u;
-
-    value = hashValue(value);
-
-    return (
-        static_cast<double>(value) /
-        static_cast<double>(UINT32_MAX)
-    ) * 2.0 - 1.0;
-}
-
-void buildMesh(Image const& image, int requested) {
+void buildPixelMesh(Image const& image, int requested) {
     g_state.triangles.clear();
 
     if (image.width <= 0 || image.height <= 0) return;
@@ -366,8 +913,6 @@ void buildMesh(Image const& image, int requested) {
     const double aspect =
         static_cast<double>(image.width) / image.height;
 
-    // Each rectangular cell produces exactly two triangles.
-    // The grid dimensions are selected from the requested triangle count.
     const int targetCells = std::max(1, requested / 2);
 
     int columns = std::max(
@@ -386,7 +931,6 @@ void buildMesh(Image const& image, int requested) {
         )
     );
 
-    // Keep the total mesh close to the slider value.
     while (
         columns > 1 &&
         2 * (columns - 1) * rows >= requested
@@ -415,8 +959,6 @@ void buildMesh(Image const& image, int requested) {
         return y * (columns + 1) + x;
     };
 
-    // All cells use the same vertex array.
-    // Therefore adjacent triangles always share exactly the same edge.
     for (int y = 0; y <= rows; ++y) {
         for (int x = 0; x <= columns; ++x) {
             Point p {
@@ -424,19 +966,12 @@ void buildMesh(Image const& image, int requested) {
                 y * stepY
             };
 
-            // Keep the image boundary perfectly straight.
-            // Only inner vertices are displaced.
             if (
                 x > 0 && x < columns &&
                 y > 0 && y < rows
             ) {
-                double jitterX = randomSigned(x, y, 17);
-                double jitterY = randomSigned(x, y, 83);
-
-                // Small controlled irregularity creates a low-poly look
-                // without allowing neighboring cells to separate.
-                p.x += jitterX * stepX * 0.22;
-                p.y += jitterY * stepY * 0.22;
+                p.x += randomSigned(x, y, 17) * stepX * 0.22;
+                p.y += randomSigned(x, y, 83) * stepY * 0.22;
             }
 
             vertices[index(x, y)] = p;
@@ -447,19 +982,10 @@ void buildMesh(Image const& image, int requested) {
         static_cast<std::size_t>(columns) * rows * 2
     );
 
-    auto addTriangle = [&](Point a, Point b, Point c) {
-        double area = std::abs(
-            (b.x - a.x) * (c.y - a.y) -
-            (b.y - a.y) * (c.x - a.x)
-        ) * 0.5;
-
-        if (area < 0.0001) return;
-
+    auto add = [&](Point a, Point b, Point c) {
         Triangle triangle;
-
         triangle.p = {a, b, c};
         triangle.color = averageTriangleColor(image, a, b, c);
-
         g_state.triangles.push_back(triangle);
     };
 
@@ -470,17 +996,24 @@ void buildMesh(Image const& image, int requested) {
             Point bl = vertices[index(x, y + 1)];
             Point br = vertices[index(x + 1, y + 1)];
 
-            // Alternating diagonals avoid the appearance of a
-            // uniform pixel grid while preserving complete coverage.
             if ((x + y) % 2 == 0) {
-                addTriangle(tl, tr, br);
-                addTriangle(tl, br, bl);
+                add(tl, tr, br);
+                add(tl, br, bl);
             }
             else {
-                addTriangle(tl, tr, bl);
-                addTriangle(tr, br, bl);
+                add(tl, tr, bl);
+                add(tr, br, bl);
             }
         }
+    }
+}
+
+void buildMesh(Image const& image, int requested) {
+    if (g_state.polygonMode) {
+        buildPolygonMesh(image, requested);
+    }
+    else {
+        buildPixelMesh(image, requested);
     }
 }
 
@@ -696,7 +1229,6 @@ bool createTriangle(
 ) {
     if (!editor || !created || color.a < 0.08f) return false;
 
-    constexpr double PI = 3.14159265358979323846;
     constexpr double OBJECT_SCALE = 30.0;
 
     Point const& p1 = a;
@@ -801,7 +1333,8 @@ bool setupPreview(
     LevelEditorLayer* editor,
     Image image,
     int count,
-    bool removeBackground
+    bool removeBackground,
+    bool polygonMode
 ) {
     if (!editor || !editor->m_objectLayer) return false;
 
@@ -811,6 +1344,7 @@ bool setupPreview(
     g_state.image = std::move(image);
     g_state.requestedCount = count;
     g_state.removeBackground = removeBackground;
+    g_state.polygonMode = polygonMode;
 
     if (removeBackground) {
         removeBorder(g_state.image);
@@ -867,7 +1401,8 @@ bool beginPreview(
     LevelEditorLayer* editorLayer,
     std::vector<std::uint8_t> const& bytes,
     int triangleCount,
-    bool removeBackground
+    bool removeBackground,
+    bool polygonMode
 ) {
     Image image;
 
@@ -880,7 +1415,8 @@ bool beginPreview(
         editorLayer,
         std::move(image),
         triangleCount,
-        removeBackground
+        removeBackground,
+        polygonMode
     );
 }
 
@@ -1062,13 +1598,15 @@ geode::Result<int> importImage(
     LevelEditorLayer* editorLayer,
     std::vector<std::uint8_t> const& bytes,
     int triangleCount,
-    bool removeBackground
+    bool removeBackground,
+    bool polygonMode
 ) {
     if (!beginPreview(
         editorLayer,
         bytes,
         triangleCount,
-        removeBackground
+        removeBackground,
+        polygonMode
     )) {
         return Err("Could not create the image preview.");
     }
