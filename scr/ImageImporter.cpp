@@ -51,6 +51,11 @@ struct Triangle {
     Color color;
 };
 
+struct Quad {
+    std::array<Point, 4> p;
+    Color color;
+};
+
 struct Image {
     int width = 0;
     int height = 0;
@@ -64,6 +69,7 @@ struct State {
 
     Image image;
     std::vector<Triangle> triangles;
+    std::vector<Quad> quads;
 
     std::array<Point, 8> box{};
     std::array<Point, 8> originalBox{};
@@ -491,6 +497,7 @@ void addTriangle(
 
 void buildPolygonMesh(Image const& image, int requested) {
     g_state.triangles.clear();
+    g_state.quads.clear();
 
     if (image.width <= 0 || image.height <= 0) return;
 
@@ -517,8 +524,6 @@ void buildPolygonMesh(Image const& image, int requested) {
 
     if (samples.empty()) return;
 
-    // Palette reduction: deterministic farthest-colour initialization,
-    // followed by several k-means refinement passes.
     constexpr int MAX_COLORS = 36;
 
     std::vector<Color> palette;
@@ -609,7 +614,6 @@ void buildPolygonMesh(Image const& image, int requested) {
         }
     }
 
-    // Each connected colour region receives its own contour.
     std::vector<int> components(count, -1);
     std::vector<Color> componentColors;
 
@@ -691,7 +695,6 @@ void buildPolygonMesh(Image const& image, int requested) {
         }
     }
 
-    // Lower slider values mean stronger contour simplification.
     double epsilon =
         0.3 + (24000.0 - requested) / 24000.0 * 5.7;
 
@@ -724,7 +727,6 @@ void buildPolygonMesh(Image const& image, int requested) {
 
         if (loops.empty()) continue;
 
-        // The largest contour is the outer boundary.
         auto largest = std::max_element(
             loops.begin(),
             loops.end(),
@@ -743,7 +745,6 @@ void buildPolygonMesh(Image const& image, int requested) {
             polygon[0].push_back({p.x, p.y});
         }
 
-        // Other loops inside the outer contour are holes.
         for (auto const& loop : loops) {
             if (&loop == &(*largest)) continue;
             if (loop.empty()) continue;
@@ -772,7 +773,6 @@ void buildPolygonMesh(Image const& image, int requested) {
 
         for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
             auto getPoint = [&](std::uint32_t index) {
-                // Earcut indices address the concatenated rings.
                 std::size_t offset = index;
 
                 for (auto const& ring : polygon) {
@@ -796,9 +796,94 @@ void buildPolygonMesh(Image const& image, int requested) {
             addTriangle(a, b, c, color);
         }
     }
+
+    // Subdivide the existing contour triangles until the selected
+    // object budget is reached. The original contour stays unchanged.
+    struct LargestTriangleFirst {
+        bool operator()(Triangle const& a, Triangle const& b) const {
+            double areaA = std::abs(cross(a.p[0], a.p[1], a.p[2]));
+            double areaB = std::abs(cross(b.p[0], b.p[1], b.p[2]));
+            return areaA < areaB;
+        }
+    };
+
+    std::priority_queue<
+        Triangle,
+        std::vector<Triangle>,
+        LargestTriangleFirst
+    > pending;
+
+    for (auto const& triangle : g_state.triangles) {
+        pending.push(triangle);
+    }
+
+    g_state.triangles.clear();
+
+    auto makeChild = [&](Point a, Point b, Point c) {
+        Triangle child;
+        child.p = {a, b, c};
+
+        Point center {
+            (a.x + b.x + c.x) / 3.0,
+            (a.y + b.y + c.y) / 3.0
+        };
+
+        child.color = pixel(
+            image,
+            static_cast<int>(std::floor(center.x)),
+            static_cast<int>(std::floor(center.y))
+        );
+
+        return child;
+    };
+
+    while (
+        !pending.empty() &&
+        pending.size() < static_cast<std::size_t>(requested)
+    ) {
+        Triangle current = pending.top();
+        pending.pop();
+
+        Point a = current.p[0];
+        Point b = current.p[1];
+        Point c = current.p[2];
+
+        auto distanceSq = [](Point const& p1, Point const& p2) {
+            double dx = p1.x - p2.x;
+            double dy = p1.y - p2.y;
+            return dx * dx + dy * dy;
+        };
+
+        double ab = distanceSq(a, b);
+        double bc = distanceSq(b, c);
+        double ca = distanceSq(c, a);
+
+        if (ab >= bc && ab >= ca) {
+            Point mid{(a.x + b.x) * 0.5, (a.y + b.y) * 0.5};
+
+            pending.push(makeChild(a, mid, c));
+            pending.push(makeChild(mid, b, c));
+        }
+        else if (bc >= ca) {
+            Point mid{(b.x + c.x) * 0.5, (b.y + c.y) * 0.5};
+
+            pending.push(makeChild(b, mid, a));
+            pending.push(makeChild(mid, c, a));
+        }
+        else {
+            Point mid{(c.x + a.x) * 0.5, (c.y + a.y) * 0.5};
+
+            pending.push(makeChild(c, mid, b));
+            pending.push(makeChild(mid, a, b));
+        }
+    }
+
+    while (!pending.empty()) {
+        g_state.triangles.push_back(pending.top());
+        pending.pop();
+    }
 }
 
-// Original pixel-style triangular mesh.
 std::uint32_t hashValue(std::uint32_t x) {
     x ^= x >> 16;
     x *= 0x7feb352d;
@@ -903,8 +988,10 @@ Color averageTriangleColor(
     };
 }
 
+// PIXEL mode: each entry is a complete four-sided tile.
 void buildPixelMesh(Image const& image, int requested) {
     g_state.triangles.clear();
+    g_state.quads.clear();
 
     if (image.width <= 0 || image.height <= 0) return;
 
@@ -913,98 +1000,61 @@ void buildPixelMesh(Image const& image, int requested) {
     const double aspect =
         static_cast<double>(image.width) / image.height;
 
-    const int targetCells = std::max(1, requested / 2);
-
     int columns = std::max(
         1,
         static_cast<int>(
-            std::round(std::sqrt(targetCells * aspect))
+            std::round(std::sqrt(requested * aspect))
         )
     );
 
     int rows = std::max(
         1,
         static_cast<int>(
-            std::ceil(
-                static_cast<double>(targetCells) / columns
-            )
+            std::ceil(static_cast<double>(requested) / columns)
         )
     );
 
-    while (
-        columns > 1 &&
-        2 * (columns - 1) * rows >= requested
-    ) {
-        --columns;
-    }
+    g_state.quads.reserve(requested);
 
-    while (
-        rows > 1 &&
-        2 * columns * (rows - 1) >= requested
-    ) {
-        --rows;
-    }
+    for (int i = 0; i < requested; ++i) {
+        int x = i % columns;
+        int y = i / columns;
 
-    const double stepX =
-        static_cast<double>(image.width) / columns;
+        if (y >= rows) break;
 
-    const double stepY =
-        static_cast<double>(image.height) / rows;
+        double x0 = static_cast<double>(x) * image.width / columns;
+        double x1 = static_cast<double>(x + 1) * image.width / columns;
 
-    std::vector<Point> vertices(
-        static_cast<std::size_t>(columns + 1) * (rows + 1)
-    );
+        double y0 = static_cast<double>(y) * image.height / rows;
+        double y1 = static_cast<double>(y + 1) * image.height / rows;
 
-    auto index = [&](int x, int y) {
-        return y * (columns + 1) + x;
-    };
+        int sampleX = std::clamp(
+            static_cast<int>((x0 + x1) * 0.5),
+            0,
+            image.width - 1
+        );
 
-    for (int y = 0; y <= rows; ++y) {
-        for (int x = 0; x <= columns; ++x) {
-            Point p {
-                x * stepX,
-                y * stepY
-            };
+        int sampleY = std::clamp(
+            static_cast<int>((y0 + y1) * 0.5),
+            0,
+            image.height - 1
+        );
 
-            if (
-                x > 0 && x < columns &&
-                y > 0 && y < rows
-            ) {
-                p.x += randomSigned(x, y, 17) * stepX * 0.22;
-                p.y += randomSigned(x, y, 83) * stepY * 0.22;
-            }
+        Color color = pixel(image, sampleX, sampleY);
 
-            vertices[index(x, y)] = p;
-        }
-    }
+        if (color.a < 0.08f) continue;
 
-    g_state.triangles.reserve(
-        static_cast<std::size_t>(columns) * rows * 2
-    );
+        Quad quad;
+        quad.p = {{
+            {x0, y0},
+            {x1, y0},
+            {x1, y1},
+            {x0, y1}
+        }};
 
-    auto add = [&](Point a, Point b, Point c) {
-        Triangle triangle;
-        triangle.p = {a, b, c};
-        triangle.color = averageTriangleColor(image, a, b, c);
-        g_state.triangles.push_back(triangle);
-    };
+        quad.color = color;
 
-    for (int y = 0; y < rows; ++y) {
-        for (int x = 0; x < columns; ++x) {
-            Point tl = vertices[index(x, y)];
-            Point tr = vertices[index(x + 1, y)];
-            Point bl = vertices[index(x, y + 1)];
-            Point br = vertices[index(x + 1, y + 1)];
-
-            if ((x + y) % 2 == 0) {
-                add(tl, tr, br);
-                add(tl, br, bl);
-            }
-            else {
-                add(tl, tr, bl);
-                add(tr, br, bl);
-            }
-        }
+        g_state.quads.push_back(quad);
     }
 }
 
@@ -1178,28 +1228,55 @@ void drawMesh(CCDrawNode* node) {
 
     node->clear();
 
-    for (auto const& triangle : g_state.triangles) {
-        CCPoint points[3];
+    if (g_state.polygonMode) {
+        for (auto const& triangle : g_state.triangles) {
+            CCPoint points[3];
 
-        for (int i = 0; i < 3; ++i) {
-            Point p = imageToEditor(triangle.p[i]);
-            points[i] = ccp(p.x, p.y);
+            for (int i = 0; i < 3; ++i) {
+                Point p = imageToEditor(triangle.p[i]);
+                points[i] = ccp(p.x, p.y);
+            }
+
+            Color c = triangle.color;
+
+            node->drawPolygon(
+                points,
+                3,
+                ccc4f(
+                    c.r / 255.f,
+                    c.g / 255.f,
+                    c.b / 255.f,
+                    std::clamp(c.a, 0.f, 1.f)
+                ),
+                0.f,
+                ccc4f(0.f, 0.f, 0.f, 0.f)
+            );
         }
+    }
+    else {
+        for (auto const& quad : g_state.quads) {
+            CCPoint points[4];
 
-        Color c = triangle.color;
+            for (int i = 0; i < 4; ++i) {
+                Point p = imageToEditor(quad.p[i]);
+                points[i] = ccp(p.x, p.y);
+            }
 
-        node->drawPolygon(
-            points,
-            3,
-            ccc4f(
-                c.r / 255.f,
-                c.g / 255.f,
-                c.b / 255.f,
-                std::clamp(c.a, 0.f, 1.f)
-            ),
-            0.f,
-            ccc4f(0.f, 0.f, 0.f, 0.f)
-        );
+            Color c = quad.color;
+
+            node->drawPolygon(
+                points,
+                4,
+                ccc4f(
+                    c.r / 255.f,
+                    c.g / 255.f,
+                    c.b / 255.f,
+                    std::clamp(c.a, 0.f, 1.f)
+                ),
+                0.f,
+                ccc4f(0.f, 0.f, 0.f, 0.f)
+            );
+        }
     }
 
     drawTransformBox(node);
@@ -1329,6 +1406,116 @@ bool createTriangle(
     return true;
 }
 
+bool createSquare(
+    LevelEditorLayer* editor,
+    CCArray* created,
+    std::array<Point, 4> const& points,
+    Color color
+) {
+    if (!editor || !created || color.a < 0.08f) return false;
+
+    Point p[4];
+
+    for (int i = 0; i < 4; ++i) {
+        p[i] = points[i];
+    }
+
+    Point center {
+        (p[0].x + p[1].x + p[2].x + p[3].x) * 0.25,
+        (p[0].y + p[1].y + p[2].y + p[3].y) * 0.25
+    };
+
+    double dx = p[1].x - p[0].x;
+    double dy = p[1].y - p[0].y;
+
+    double width = std::sqrt(dx * dx + dy * dy);
+
+    double hx = p[3].x - p[0].x;
+    double hy = p[3].y - p[0].y;
+
+    double height = std::sqrt(hx * hx + hy * hy);
+
+    if (width < 0.5 || height < 0.5) return false;
+
+    auto object = editor->createObject(
+        1,
+        ccp(center.x, center.y),
+        false
+    );
+
+    if (!object) return false;
+
+    object->setRotation(
+        static_cast<float>(
+            std::atan2(dy, dx) * 180.0 / PI
+        )
+    );
+
+    object->updateCustomScaleX(
+        static_cast<float>(width / 30.0)
+    );
+
+    object->updateCustomScaleY(
+        static_cast<float>(height / 30.0)
+    );
+
+    float r = std::clamp(color.r / 255.f, 0.f, 1.f);
+    float g = std::clamp(color.g / 255.f, 0.f, 1.f);
+    float bl = std::clamp(color.b / 255.f, 0.f, 1.f);
+
+    float mx = std::max({r, g, bl});
+    float mn = std::min({r, g, bl});
+    float delta = mx - mn;
+
+    float hue = 0.f;
+    float saturation = mx <= 0.0001f ? 0.f : delta / mx;
+
+    if (delta > 0.0001f) {
+        if (mx == r) {
+            hue = 60.f * std::fmod((g - bl) / delta, 6.f);
+        }
+        else if (mx == g) {
+            hue = 60.f * ((bl - r) / delta + 2.f);
+        }
+        else {
+            hue = 60.f * ((r - g) / delta + 4.f);
+        }
+    }
+
+    if (hue < 0.f) hue += 360.f;
+    if (hue > 180.f) hue -= 360.f;
+
+    auto applyColor = [&](GJSpriteColor* channel) {
+        if (!channel) return;
+
+        channel->m_colorID = COLOR_ID;
+        channel->m_hsv.h = hue;
+        channel->m_hsv.s = saturation;
+        channel->m_hsv.absoluteSaturation = true;
+        channel->m_hsv.v = mx;
+        channel->m_hsv.absoluteBrightness = true;
+        channel->m_usesHSV = true;
+        channel->m_opacity = std::clamp(color.a, 0.f, 1.f);
+
+        object->m_updateParents = true;
+    };
+
+    applyColor(object->m_baseColor);
+    applyColor(object->m_detailColor);
+
+    object->updateHSVState();
+    object->saveActiveColors();
+
+    object->setOpacity(static_cast<GLubyte>(
+        std::clamp(color.a * 255.f, 0.f, 255.f)
+    ));
+
+    dropLastUndo(editor);
+    created->addObject(object);
+
+    return true;
+}
+
 bool setupPreview(
     LevelEditorLayer* editor,
     Image image,
@@ -1345,6 +1532,9 @@ bool setupPreview(
     g_state.requestedCount = count;
     g_state.removeBackground = removeBackground;
     g_state.polygonMode = polygonMode;
+
+    g_state.triangles.clear();
+    g_state.quads.clear();
 
     if (removeBackground) {
         removeBorder(g_state.image);
@@ -1516,44 +1706,62 @@ geode::Result<int> applyPreview() {
         return Err("Could not allocate the object list.");
     }
 
-    for (auto const& triangle : g_state.triangles) {
-        Point p[3];
+    if (g_state.polygonMode) {
+        for (auto const& triangle : g_state.triangles) {
+            Point p[3];
 
-        for (int i = 0; i < 3; ++i) {
-            p[i] = imageToEditor(triangle.p[i]);
-        }
-
-        int top = 0;
-
-        for (int i = 1; i < 3; ++i) {
-            if (p[i].y > p[top].y) {
-                top = i;
+            for (int i = 0; i < 3; ++i) {
+                p[i] = imageToEditor(triangle.p[i]);
             }
+
+            int top = 0;
+
+            for (int i = 1; i < 3; ++i) {
+                if (p[i].y > p[top].y) {
+                    top = i;
+                }
+            }
+
+            int next = (top + 1) % 3;
+            int last = (top + 2) % 3;
+
+            Point apex = p[top];
+            Point baseA = p[next];
+            Point baseB = p[last];
+
+            if (baseA.x > baseB.x) {
+                std::swap(baseA, baseB);
+            }
+
+            createTriangle(
+                editor,
+                created,
+                apex,
+                baseA,
+                baseB,
+                triangle.color
+            );
         }
+    }
+    else {
+        for (auto const& quad : g_state.quads) {
+            std::array<Point, 4> transformed;
 
-        int next = (top + 1) % 3;
-        int last = (top + 2) % 3;
+            for (int i = 0; i < 4; ++i) {
+                transformed[i] = imageToEditor(quad.p[i]);
+            }
 
-        Point apex = p[top];
-        Point baseA = p[next];
-        Point baseB = p[last];
-
-        if (baseA.x > baseB.x) {
-            std::swap(baseA, baseB);
+            createSquare(
+                editor,
+                created,
+                transformed,
+                quad.color
+            );
         }
-
-        createTriangle(
-            editor,
-            created,
-            apex,
-            baseA,
-            baseB,
-            triangle.color
-        );
     }
 
     if (created->count() == 0) {
-        return Err("No visible triangles were created.");
+        return Err("No visible image objects were created.");
     }
 
     if (editor->m_undoObjects) {
@@ -1581,6 +1789,7 @@ void cancelPreview() {
     g_state.active = false;
     g_state.selected = -1;
     g_state.triangles.clear();
+    g_state.quads.clear();
     g_state.image = {};
 
     if (g_state.preview) {
@@ -1611,7 +1820,11 @@ geode::Result<int> importImage(
         return Err("Could not create the image preview.");
     }
 
-    return Ok(static_cast<int>(g_state.triangles.size()));
+    return Ok(static_cast<int>(
+        g_state.polygonMode
+            ? g_state.triangles.size()
+            : g_state.quads.size()
+    ));
 }
 
 bool drawPopupPreview(
