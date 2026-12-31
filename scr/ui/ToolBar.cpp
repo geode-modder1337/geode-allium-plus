@@ -8,7 +8,6 @@
 #include "../ShapeEditorPopup.hpp"
 #include "../ShapePresetsPopup.hpp"
 #include "../TextStudioPopup.hpp"
-#include "../ImageImporterPopup.hpp"
 
 #include "../LassoTool.hpp"
 #include "../FillTool.hpp"
@@ -261,33 +260,13 @@ namespace art_studio_ui {
             }
         );
 
-        // IMAGE IMPORTER
+        // IMAGE IMPORTER — INACTIVE PLACEHOLDER
 
         addButton(
             "ImageTool.png"_spr,
             "allium-plus-image-importer",
             [](CCMenuItemSpriteExtra*) {
-                // Disable other drawing tools before opening the importer.
-                g_brushActive = false;
-                clearGlobalBrushPreview();
-                updateBrushButtonVisual();
-
-                lasso_tool::setActive(false);
-                updateLassoButtonVisual();
-
-                fill_tool::setActive(false);
-                fill_tool::updateButtonVisual();
-
-                dropper_tool::setActive(false);
-                dropper_tool::updateButtonVisual();
-
-                shape_presets::setActive(false);
-                shape_presets::cancel();
-                updatePresetButtonVisual();
-
-                if (auto popup = ImageImporterPopup::create()) {
-                    popup->show();
-                }
+                // Intentionally does nothing.
             }
         );
 
