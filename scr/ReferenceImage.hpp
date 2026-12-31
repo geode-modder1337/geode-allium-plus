@@ -1,3 +1,4 @@
+
 #pragma once
 
 #include "ArtStudioCore.hpp"
@@ -8,6 +9,13 @@ namespace reference_tool {
     bool isActive();
 
     void buttonPressed(EditorUI* editor);
+
+    bool hasSelection();
+    float getSelectedScale();
+    int getSelectedOpacity();
+    void setSelectedScale(float scale);
+    void setSelectedOpacity(int opacity);
+    void deleteSelected();
 
     bool touchBegan(EditorUI* editor, cocos2d::CCTouch* touch);
     bool touchMoved(EditorUI* editor, cocos2d::CCTouch* touch);
