@@ -9,6 +9,7 @@ namespace reference_tool {
     bool isActive();
 
     void buttonPressed(EditorUI* editor);
+    void addMoreImages();
 
     bool hasSelection();
     float getSelectedScale();
