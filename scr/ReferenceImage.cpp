@@ -21,7 +21,10 @@ namespace reference_tool {
     static float s_scaleStart = 1.f;
     static float s_resizeStartDistance = 1.f;
 
-    static float distance(cocos2d::CCPoint a, cocos2d::CCPoint b) {
+    static float distance(
+        cocos2d::CCPoint a,
+        cocos2d::CCPoint b
+    ) {
         float x = a.x - b.x;
         float y = a.y - b.y;
         return std::sqrt(x * x + y * y);
@@ -60,6 +63,14 @@ namespace reference_tool {
         );
     }
 
+    static void showPopup() {
+        auto popup = ReferenceImagePopup::create();
+
+        if (popup) {
+            popup->show();
+        }
+    }
+
     static void addImage(std::string const& path) {
         if (!s_layer) return;
 
@@ -87,8 +98,6 @@ namespace reference_tool {
 
         auto winSize = CCDirector::sharedDirector()->getWinSize();
 
-        // Новые изображения немного смещаем,
-        // чтобы их можно было различать при импорте нескольких файлов.
         float offset = static_cast<float>(s_images.size() % 6) * 24.f;
 
         sprite->setPosition(
@@ -108,7 +117,7 @@ namespace reference_tool {
         s_selected = static_cast<int>(s_images.size()) - 1;
     }
 
-    static void openPicker() {
+    static void openPicker(bool reopenPopup) {
         geode::utils::file::FilePickOptions options;
 
         options.filters.push_back({
@@ -123,16 +132,19 @@ namespace reference_tool {
 
         geode::async::spawn(
             geode::utils::file::pickMany(options),
-            [](geode::utils::file::PickManyResult result) {
-                if (!result) {
-                    log::warn("Reference Image: file selection failed");
-                    return;
+            [reopenPopup](geode::utils::file::PickManyResult result) {
+                if (result) {
+                    auto paths = std::move(result).unwrap();
+
+                    for (auto const& path : paths) {
+                        addImage(path.string());
+                    }
                 }
 
-                auto paths = std::move(result).unwrap();
-
-                for (auto const& path : paths) {
-                    addImage(path.string());
+                // После выбора файлов возвращаем окно настроек.
+                // Даже если пользователь отменил выбор, окно откроется снова.
+                if (reopenPopup) {
+                    showPopup();
                 }
             }
         );
@@ -216,7 +228,7 @@ namespace reference_tool {
         s_touchID = -1;
         s_resizing = false;
 
-        openPicker();
+        openPicker(true);
     }
 
     void buttonPressed(EditorUI* editor) {
@@ -229,22 +241,11 @@ namespace reference_tool {
         }
 
         s_layer = editor->m_editorLayer->m_objectLayer;
-
-        // При открытии настроек оставляем инструмент активным,
-        // чтобы после закрытия можно было сразу двигать изображения.
         s_active = true;
 
-        if (hasSelection()) {
-            auto popup = ReferenceImagePopup::create();
-
-            if (popup) {
-                popup->show();
-            }
-
-            return;
-        }
-
-        openPicker();
+        // Кнопка всегда открывает настройки.
+        // Выбор файлов запускается только из ADD IMAGE.
+        showPopup();
     }
 
     bool touchBegan(
@@ -252,22 +253,21 @@ namespace reference_tool {
         cocos2d::CCTouch* touch
     ) {
         if (!s_active) return false;
-        if (s_touchID != -1) return true;
+        if (s_touchID != -1) return false;
 
         if (
             !editor ||
             !editor->m_editorLayer ||
             !editor->m_editorLayer->m_objectLayer
         ) {
-            return true;
+            return false;
         }
 
         auto point = getTouchPoint(editor, touch);
 
-        s_selected = -1;
-        s_resizing = false;
+        // Сначала проверяем, попал ли палец по изображению.
+        int foundIndex = -1;
 
-        // Ищем верхнее изображение под пальцем.
         for (
             int i = static_cast<int>(s_images.size()) - 1;
             i >= 0;
@@ -276,53 +276,54 @@ namespace reference_tool {
             auto sprite = s_images[i];
             if (!sprite) continue;
 
-            auto rect = getSpriteRect(sprite);
-
-            if (!rect.containsPoint(point)) {
-                continue;
+            if (getSpriteRect(sprite).containsPoint(point)) {
+                foundIndex = i;
+                break;
             }
-
-            s_selected = i;
-            s_touchID = touch->getID();
-
-            s_touchStart = point;
-            s_imageStart = sprite->getPosition();
-            s_scaleStart = sprite->getScale();
-
-            auto center = sprite->getPosition();
-
-            float halfWidth =
-                sprite->getContentSize().width *
-                sprite->getScale() * 0.5f;
-
-            float halfHeight =
-                sprite->getContentSize().height *
-                sprite->getScale() * 0.5f;
-
-            auto resizeHandle = ccp(
-                center.x + halfWidth,
-                center.y - halfHeight
-            );
-
-            s_resizing =
-                distance(point, resizeHandle) <= 24.f;
-
-            s_resizeStartDistance = std::max(
-                1.f,
-                distance(point, center)
-            );
-
-            // Поднимаем выбранное изображение выше остальных.
-            sprite->retain();
-            sprite->removeFromParentAndCleanup(false);
-            s_layer->addChild(sprite, 999901);
-            sprite->release();
-
-            return true;
         }
 
-        // Не передаём касание редактору, пока активен Reference Image.
+        // Если касание не по изображению — не мешаем редактору.
+        if (foundIndex == -1) {
+            return false;
+        }
+
+        s_selected = foundIndex;
+
+        auto sprite = s_images[s_selected];
+
         s_touchID = touch->getID();
+        s_touchStart = point;
+        s_imageStart = sprite->getPosition();
+        s_scaleStart = sprite->getScale();
+
+        auto center = sprite->getPosition();
+
+        float halfWidth =
+            sprite->getContentSize().width *
+            sprite->getScale() * 0.5f;
+
+        float halfHeight =
+            sprite->getContentSize().height *
+            sprite->getScale() * 0.5f;
+
+        auto resizeHandle = ccp(
+            center.x + halfWidth,
+            center.y - halfHeight
+        );
+
+        s_resizing =
+            distance(point, resizeHandle) <= 24.f;
+
+        s_resizeStartDistance = std::max(
+            1.f,
+            distance(point, center)
+        );
+
+        // Поднимаем выбранное изображение выше остальных.
+        sprite->retain();
+        sprite->removeFromParentAndCleanup(false);
+        s_layer->addChild(sprite, 999901);
+        sprite->release();
 
         return true;
     }
@@ -331,9 +332,8 @@ namespace reference_tool {
         EditorUI* editor,
         cocos2d::CCTouch* touch
     ) {
-        if (!s_active) return false;
+        if (s_touchID == -1) return false;
         if (touch->getID() != s_touchID) return false;
-
         if (!hasSelection()) return true;
 
         auto sprite = s_images[s_selected];
@@ -358,7 +358,6 @@ namespace reference_tool {
             sprite->setScale(newScale);
         }
         else {
-            // Перемещение изображения за пальцем.
             auto delta = ccp(
                 point.x - s_touchStart.x,
                 point.y - s_touchStart.y
@@ -379,7 +378,7 @@ namespace reference_tool {
         EditorUI* editor,
         cocos2d::CCTouch* touch
     ) {
-        if (!s_active) return false;
+        if (s_touchID == -1) return false;
         if (touch->getID() != s_touchID) return false;
 
         s_touchID = -1;
