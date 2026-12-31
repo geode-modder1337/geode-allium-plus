@@ -1,5 +1,6 @@
 
 #include "ReferenceImage.hpp"
+#include "ReferenceImagePopup.hpp"
 
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/async.hpp>
@@ -20,13 +21,9 @@ namespace reference_tool {
     static float s_scaleStart = 1.f;
     static float s_resizeStartDistance = 1.f;
 
-    static float distance(
-        cocos2d::CCPoint a,
-        cocos2d::CCPoint b
-    ) {
+    static float distance(cocos2d::CCPoint a, cocos2d::CCPoint b) {
         float x = a.x - b.x;
         float y = a.y - b.y;
-
         return std::sqrt(x * x + y * y);
     }
 
@@ -69,10 +66,7 @@ namespace reference_tool {
         auto sprite = CCSprite::create(path.c_str());
 
         if (!sprite) {
-            log::warn(
-                "Reference Image: failed to load {}",
-                path
-            );
+            log::warn("Reference Image: failed to load {}", path);
             return;
         }
 
@@ -83,11 +77,7 @@ namespace reference_tool {
         }
 
         float scale = 1.f;
-
-        float longestSide = std::max(
-            size.width,
-            size.height
-        );
+        float longestSide = std::max(size.width, size.height);
 
         if (longestSide > 220.f) {
             scale = 220.f / longestSide;
@@ -99,19 +89,13 @@ namespace reference_tool {
 
         sprite->setPosition(
             s_layer->convertToNodeSpace(
-                ccp(
-                    winSize.width * 0.5f,
-                    winSize.height * 0.5f
-                )
+                ccp(winSize.width * 0.5f, winSize.height * 0.5f)
             )
         );
 
         sprite->setOpacity(190);
 
-        s_layer->addChild(
-            sprite,
-            999900
-        );
+        s_layer->addChild(sprite, 999900);
 
         s_images.push_back(sprite);
         s_selected = static_cast<int>(s_images.size()) - 1;
@@ -134,9 +118,7 @@ namespace reference_tool {
             geode::utils::file::pickMany(options),
             [](geode::utils::file::PickManyResult result) {
                 if (!result) {
-                    log::warn(
-                        "Reference Image: file selection failed"
-                    );
+                    log::warn("Reference Image: file selection failed");
                     return;
                 }
 
@@ -151,7 +133,6 @@ namespace reference_tool {
 
     void reset(CCNode* objectLayer) {
         s_images.clear();
-
         s_layer = objectLayer;
 
         s_active = false;
@@ -163,13 +144,61 @@ namespace reference_tool {
 
     void setActive(bool active) {
         s_active = active;
-
         s_touchID = -1;
         s_resizing = false;
     }
 
     bool isActive() {
         return s_active;
+    }
+
+    bool hasSelection() {
+        return
+            s_selected >= 0 &&
+            s_selected < static_cast<int>(s_images.size()) &&
+            s_images[s_selected] != nullptr;
+    }
+
+    float getSelectedScale() {
+        if (!hasSelection()) return 1.f;
+        return s_images[s_selected]->getScale();
+    }
+
+    int getSelectedOpacity() {
+        if (!hasSelection()) return 190;
+        return static_cast<int>(s_images[s_selected]->getOpacity());
+    }
+
+    void setSelectedScale(float scale) {
+        if (!hasSelection()) return;
+
+        scale = std::clamp(scale, 0.05f, 8.f);
+        s_images[s_selected]->setScale(scale);
+    }
+
+    void setSelectedOpacity(int opacity) {
+        if (!hasSelection()) return;
+
+        opacity = std::clamp(opacity, 0, 255);
+        s_images[s_selected]->setOpacity(
+            static_cast<GLubyte>(opacity)
+        );
+    }
+
+    void deleteSelected() {
+        if (!hasSelection()) return;
+
+        auto sprite = s_images[s_selected];
+
+        if (sprite) {
+            sprite->removeFromParentAndCleanup(true);
+        }
+
+        s_images.erase(s_images.begin() + s_selected);
+        s_selected = -1;
+
+        s_touchID = -1;
+        s_resizing = false;
     }
 
     void buttonPressed(EditorUI* editor) {
@@ -183,26 +212,17 @@ namespace reference_tool {
 
         s_layer = editor->m_editorLayer->m_objectLayer;
 
-        if (
-            s_selected >= 0 &&
-            s_selected < static_cast<int>(s_images.size())
-        ) {
-            auto sprite = s_images[s_selected];
+        if (hasSelection()) {
+            auto popup = ReferenceImagePopup::create();
 
-            if (sprite) {
-                sprite->removeFromParentAndCleanup(true);
+            if (popup) {
+                popup->show();
             }
 
-            s_images.erase(
-                s_images.begin() + s_selected
-            );
-
-            s_selected = -1;
             return;
         }
 
         s_active = true;
-
         openPicker();
     }
 
@@ -262,12 +282,8 @@ namespace reference_tool {
                 center.y - halfHeight
             );
 
-            float handleDistance = distance(
-                point,
-                resizeHandle
-            );
-
-            s_resizing = handleDistance <= 24.f;
+            s_resizing =
+                distance(point, resizeHandle) <= 24.f;
 
             s_resizeStartDistance = std::max(
                 1.f,
@@ -278,7 +294,6 @@ namespace reference_tool {
         }
 
         s_touchID = touch->getID();
-
         return true;
     }
 
@@ -289,16 +304,9 @@ namespace reference_tool {
         if (!s_active) return false;
         if (touch->getID() != s_touchID) return false;
 
-        if (
-            s_selected < 0 ||
-            s_selected >= static_cast<int>(s_images.size())
-        ) {
-            return true;
-        }
+        if (!hasSelection()) return true;
 
         auto sprite = s_images[s_selected];
-        if (!sprite) return true;
-
         auto point = getTouchPoint(editor, touch);
 
         if (s_resizing) {
@@ -348,5 +356,4 @@ namespace reference_tool {
 
         return true;
     }
-
 }
