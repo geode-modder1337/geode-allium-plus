@@ -17,7 +17,8 @@ namespace image_importer {
 
 namespace {
 
-constexpr int TRIANGLE_ID = 693;
+constexpr int TRIANGLE_ID = 1766;
+constexpr int RECTANGLE_ID = 1767;
 constexpr int COLOR_ID = 999;
 constexpr float HANDLE_RADIUS = 13.f;
 constexpr double PI = 3.14159265358979323846;
@@ -695,10 +696,12 @@ void buildPolygonMesh(Image const& image, int requested) {
         }
     }
 
+    // Preserve contour detail even when the object budget is low.
+    // Large epsilon values were collapsing silhouettes into thin shards.
     double epsilon =
-        0.3 + (24000.0 - requested) / 24000.0 * 5.7;
+        0.25 + (24000.0 - requested) / 24000.0 * 1.75;
 
-    epsilon = std::clamp(epsilon, 0.3, 6.0);
+    epsilon = std::clamp(epsilon, 0.25, 2.0);
 
     for (int component = 0; component < componentCount; ++component) {
         auto loops = traceComponent(
@@ -797,8 +800,8 @@ void buildPolygonMesh(Image const& image, int requested) {
         }
     }
 
-    // Subdivide the existing contour triangles until the selected
-    // object budget is reached. The original contour stays unchanged.
+    // Refine the largest triangles using a balanced four-way split.
+    // This avoids long, thin fragments caused by repeated longest-edge cuts.
     struct LargestTriangleFirst {
         bool operator()(Triangle const& a, Triangle const& b) const {
             double areaA = std::abs(cross(a.p[0], a.p[1], a.p[2]));
@@ -839,7 +842,7 @@ void buildPolygonMesh(Image const& image, int requested) {
 
     while (
         !pending.empty() &&
-        pending.size() < static_cast<std::size_t>(requested)
+        pending.size() + 3 <= static_cast<std::size_t>(requested)
     ) {
         Triangle current = pending.top();
         pending.pop();
@@ -848,34 +851,14 @@ void buildPolygonMesh(Image const& image, int requested) {
         Point b = current.p[1];
         Point c = current.p[2];
 
-        auto distanceSq = [](Point const& p1, Point const& p2) {
-            double dx = p1.x - p2.x;
-            double dy = p1.y - p2.y;
-            return dx * dx + dy * dy;
-        };
+        Point ab {(a.x + b.x) * 0.5, (a.y + b.y) * 0.5};
+        Point bc {(b.x + c.x) * 0.5, (b.y + c.y) * 0.5};
+        Point ca {(c.x + a.x) * 0.5, (c.y + a.y) * 0.5};
 
-        double ab = distanceSq(a, b);
-        double bc = distanceSq(b, c);
-        double ca = distanceSq(c, a);
-
-        if (ab >= bc && ab >= ca) {
-            Point mid{(a.x + b.x) * 0.5, (a.y + b.y) * 0.5};
-
-            pending.push(makeChild(a, mid, c));
-            pending.push(makeChild(mid, b, c));
-        }
-        else if (bc >= ca) {
-            Point mid{(b.x + c.x) * 0.5, (b.y + c.y) * 0.5};
-
-            pending.push(makeChild(b, mid, a));
-            pending.push(makeChild(mid, c, a));
-        }
-        else {
-            Point mid{(c.x + a.x) * 0.5, (c.y + a.y) * 0.5};
-
-            pending.push(makeChild(c, mid, b));
-            pending.push(makeChild(mid, a, b));
-        }
+        pending.push(makeChild(a, ab, ca));
+        pending.push(makeChild(ab, b, bc));
+        pending.push(makeChild(ca, bc, c));
+        pending.push(makeChild(ab, bc, ca));
     }
 
     while (!pending.empty()) {
@@ -1438,7 +1421,7 @@ bool createSquare(
     if (width < 0.5 || height < 0.5) return false;
 
     auto object = editor->createObject(
-        1,
+        RECTANGLE_ID,
         ccp(center.x, center.y),
         false
     );
