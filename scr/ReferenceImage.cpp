@@ -1,3 +1,4 @@
+
 #include "ReferenceImage.hpp"
 
 #include <Geode/utils/file.hpp>
@@ -27,6 +28,22 @@ namespace reference_tool {
         float y = a.y - b.y;
 
         return std::sqrt(x * x + y * y);
+    }
+
+    static cocos2d::CCRect getSpriteRect(CCSprite* sprite) {
+        auto size = sprite->getContentSize();
+        auto anchor = sprite->getAnchorPoint();
+        auto position = sprite->getPosition();
+
+        float width = size.width * sprite->getScaleX();
+        float height = size.height * sprite->getScaleY();
+
+        return cocos2d::CCRectMake(
+            position.x - anchor.x * width,
+            position.y - anchor.y * height,
+            width,
+            height
+        );
     }
 
     static cocos2d::CCPoint getTouchPoint(
@@ -65,7 +82,6 @@ namespace reference_tool {
             return;
         }
 
-        // Initial size. Original proportions are preserved.
         float scale = 1.f;
 
         float longestSide = std::max(
@@ -167,7 +183,6 @@ namespace reference_tool {
 
         s_layer = editor->m_editorLayer->m_objectLayer;
 
-        // If an image is selected, the button deletes it.
         if (
             s_selected >= 0 &&
             s_selected < static_cast<int>(s_images.size())
@@ -186,7 +201,6 @@ namespace reference_tool {
             return;
         }
 
-        // Otherwise open the picker and activate the tool.
         s_active = true;
 
         openPicker();
@@ -212,7 +226,6 @@ namespace reference_tool {
         s_selected = -1;
         s_resizing = false;
 
-        // Search from topmost image to bottommost.
         for (
             int i = static_cast<int>(s_images.size()) - 1;
             i >= 0;
@@ -221,7 +234,7 @@ namespace reference_tool {
             auto sprite = s_images[i];
             if (!sprite) continue;
 
-            auto rect = sprite->getBoundingBox();
+            auto rect = getSpriteRect(sprite);
 
             if (!rect.containsPoint(point)) {
                 continue;
@@ -264,7 +277,6 @@ namespace reference_tool {
             return true;
         }
 
-        // Empty editor space is also captured while this tool is active.
         s_touchID = touch->getID();
 
         return true;
