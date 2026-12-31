@@ -1,0 +1,340 @@
+#include "ReferenceImage.hpp"
+
+#include <Geode/utils/file.hpp>
+#include <Geode/utils/async.hpp>
+
+namespace reference_tool {
+
+    static std::vector<geode::Ref<CCSprite>> s_images;
+    static CCNode* s_layer = nullptr;
+
+    static bool s_active = false;
+    static int s_selected = -1;
+
+    static int s_touchID = -1;
+    static bool s_resizing = false;
+
+    static cocos2d::CCPoint s_touchStart;
+    static cocos2d::CCPoint s_imageStart;
+    static float s_scaleStart = 1.f;
+    static float s_resizeStartDistance = 1.f;
+
+    static float distance(
+        cocos2d::CCPoint a,
+        cocos2d::CCPoint b
+    ) {
+        float x = a.x - b.x;
+        float y = a.y - b.y;
+
+        return std::sqrt(x * x + y * y);
+    }
+
+    static cocos2d::CCPoint getTouchPoint(
+        EditorUI* editor,
+        cocos2d::CCTouch* touch
+    ) {
+        if (
+            !editor ||
+            !editor->m_editorLayer ||
+            !editor->m_editorLayer->m_objectLayer
+        ) {
+            return ccp(0.f, 0.f);
+        }
+
+        return editor->m_editorLayer->m_objectLayer->convertToNodeSpace(
+            touch->getLocation()
+        );
+    }
+
+    static void addImage(std::string const& path) {
+        if (!s_layer) return;
+
+        auto sprite = CCSprite::create(path.c_str());
+
+        if (!sprite) {
+            log::warn(
+                "Reference Image: failed to load {}",
+                path
+            );
+            return;
+        }
+
+        auto size = sprite->getContentSize();
+
+        if (size.width <= 0.f || size.height <= 0.f) {
+            return;
+        }
+
+        // Initial size. Original proportions are preserved.
+        float scale = 1.f;
+
+        float longestSide = std::max(
+            size.width,
+            size.height
+        );
+
+        if (longestSide > 220.f) {
+            scale = 220.f / longestSide;
+        }
+
+        sprite->setScale(scale);
+
+        auto winSize = CCDirector::sharedDirector()->getWinSize();
+
+        sprite->setPosition(
+            s_layer->convertToNodeSpace(
+                ccp(
+                    winSize.width * 0.5f,
+                    winSize.height * 0.5f
+                )
+            )
+        );
+
+        sprite->setOpacity(190);
+
+        s_layer->addChild(
+            sprite,
+            999900
+        );
+
+        s_images.push_back(sprite);
+        s_selected = static_cast<int>(s_images.size()) - 1;
+    }
+
+    static void openPicker() {
+        geode::utils::file::FilePickOptions options;
+
+        options.filters.push_back({
+            "Images",
+            {
+                "*.png",
+                "*.jpg",
+                "*.jpeg",
+                "*.webp"
+            }
+        });
+
+        geode::async::spawn(
+            geode::utils::file::pickMany(options),
+            [](geode::utils::file::PickManyResult result) {
+                if (!result) {
+                    log::warn(
+                        "Reference Image: file selection failed"
+                    );
+                    return;
+                }
+
+                auto paths = std::move(result).unwrap();
+
+                for (auto const& path : paths) {
+                    addImage(path.string());
+                }
+            }
+        );
+    }
+
+    void reset(CCNode* objectLayer) {
+        s_images.clear();
+
+        s_layer = objectLayer;
+
+        s_active = false;
+        s_selected = -1;
+
+        s_touchID = -1;
+        s_resizing = false;
+    }
+
+    void setActive(bool active) {
+        s_active = active;
+
+        s_touchID = -1;
+        s_resizing = false;
+    }
+
+    bool isActive() {
+        return s_active;
+    }
+
+    void buttonPressed(EditorUI* editor) {
+        if (
+            !editor ||
+            !editor->m_editorLayer ||
+            !editor->m_editorLayer->m_objectLayer
+        ) {
+            return;
+        }
+
+        s_layer = editor->m_editorLayer->m_objectLayer;
+
+        // If an image is selected, the button deletes it.
+        if (
+            s_selected >= 0 &&
+            s_selected < static_cast<int>(s_images.size())
+        ) {
+            auto sprite = s_images[s_selected];
+
+            if (sprite) {
+                sprite->removeFromParentAndCleanup(true);
+            }
+
+            s_images.erase(
+                s_images.begin() + s_selected
+            );
+
+            s_selected = -1;
+            return;
+        }
+
+        // Otherwise open the picker and activate the tool.
+        s_active = true;
+
+        openPicker();
+    }
+
+    bool touchBegan(
+        EditorUI* editor,
+        cocos2d::CCTouch* touch
+    ) {
+        if (!s_active) return false;
+        if (s_touchID != -1) return true;
+
+        if (
+            !editor ||
+            !editor->m_editorLayer ||
+            !editor->m_editorLayer->m_objectLayer
+        ) {
+            return true;
+        }
+
+        auto point = getTouchPoint(editor, touch);
+
+        s_selected = -1;
+        s_resizing = false;
+
+        // Search from topmost image to bottommost.
+        for (
+            int i = static_cast<int>(s_images.size()) - 1;
+            i >= 0;
+            i--
+        ) {
+            auto sprite = s_images[i];
+            if (!sprite) continue;
+
+            auto rect = sprite->getBoundingBox();
+
+            if (!rect.containsPoint(point)) {
+                continue;
+            }
+
+            s_selected = i;
+            s_touchID = touch->getID();
+
+            s_touchStart = point;
+            s_imageStart = sprite->getPosition();
+            s_scaleStart = sprite->getScale();
+
+            auto center = sprite->getPosition();
+
+            float halfWidth =
+                sprite->getContentSize().width *
+                sprite->getScale() * 0.5f;
+
+            float halfHeight =
+                sprite->getContentSize().height *
+                sprite->getScale() * 0.5f;
+
+            auto resizeHandle = ccp(
+                center.x + halfWidth,
+                center.y - halfHeight
+            );
+
+            float handleDistance = distance(
+                point,
+                resizeHandle
+            );
+
+            s_resizing = handleDistance <= 24.f;
+
+            s_resizeStartDistance = std::max(
+                1.f,
+                distance(point, center)
+            );
+
+            return true;
+        }
+
+        // Empty editor space is also captured while this tool is active.
+        s_touchID = touch->getID();
+
+        return true;
+    }
+
+    bool touchMoved(
+        EditorUI* editor,
+        cocos2d::CCTouch* touch
+    ) {
+        if (!s_active) return false;
+        if (touch->getID() != s_touchID) return false;
+
+        if (
+            s_selected < 0 ||
+            s_selected >= static_cast<int>(s_images.size())
+        ) {
+            return true;
+        }
+
+        auto sprite = s_images[s_selected];
+        if (!sprite) return true;
+
+        auto point = getTouchPoint(editor, touch);
+
+        if (s_resizing) {
+            float currentDistance = distance(
+                point,
+                s_imageStart
+            );
+
+            float ratio =
+                currentDistance /
+                s_resizeStartDistance;
+
+            float newScale = std::clamp(
+                s_scaleStart * ratio,
+                0.05f,
+                8.f
+            );
+
+            sprite->setScale(newScale);
+        }
+        else {
+            auto delta = ccp(
+                point.x - s_touchStart.x,
+                point.y - s_touchStart.y
+            );
+
+            sprite->setPosition(
+                ccp(
+                    s_imageStart.x + delta.x,
+                    s_imageStart.y + delta.y
+                )
+            );
+        }
+
+        return true;
+    }
+
+    bool touchEnded(
+        EditorUI* editor,
+        cocos2d::CCTouch* touch
+    ) {
+        if (!s_active) return false;
+        if (touch->getID() != s_touchID) return false;
+
+        s_touchID = -1;
+        s_resizing = false;
+
+        return true;
+    }
+
+}
