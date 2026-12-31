@@ -10,6 +10,7 @@
 #include "DropperTool.hpp"
 #include "ShapeEditorPopup.hpp"
 #include "TextStudioPopup.hpp"
+#include "ReferenceImage.hpp"
 
 #include "ui/ToolBar.hpp"
 #include "ui/EditorInput.hpp"
@@ -18,14 +19,8 @@
 class $modify(ArtStudioEditorUI, EditorUI) {
     struct Fields {
         ArtStudioEditorInputState input;
-
         geode::Ref<CCArray> savedSelection = nullptr;
     };
-
-
-    // ========================================================
-    // SELECTION
-    // ========================================================
 
     void captureTabSelection() {
         auto saved = CCArray::create();
@@ -44,11 +39,7 @@ class $modify(ArtStudioEditorUI, EditorUI) {
         }
 
         if (m_selectedObjects) {
-            for (
-                int i = 0;
-                i < m_selectedObjects->count();
-                i++
-            ) {
+            for (int i = 0; i < m_selectedObjects->count(); i++) {
                 auto object = static_cast<GameObject*>(
                     m_selectedObjects->objectAtIndex(i)
                 );
@@ -60,16 +51,12 @@ class $modify(ArtStudioEditorUI, EditorUI) {
         m_fields->savedSelection = saved;
     }
 
-
     void restoreTabSelection() {
         auto saved = m_fields->savedSelection;
 
         if (!saved || saved->count() == 0) return;
 
-        if (
-            !m_editorLayer ||
-            !m_editorLayer->m_objectLayer
-        ) {
+        if (!m_editorLayer || !m_editorLayer->m_objectLayer) {
             return;
         }
 
@@ -101,21 +88,15 @@ class $modify(ArtStudioEditorUI, EditorUI) {
         }
     }
 
-
-    // ========================================================
-    // TOUCH HANDLING
-    // ========================================================
-
     bool ccTouchBegan(
         cocos2d::CCTouch* touch,
         cocos2d::CCEvent* event
     ) {
-        if (
-            dropper_tool::touchBegan(
-                this,
-                touch
-            )
-        ) {
+        if (reference_tool::touchBegan(this, touch)) {
+            return true;
+        }
+
+        if (dropper_tool::touchBegan(this, touch)) {
             return true;
         }
 
@@ -130,23 +111,18 @@ class $modify(ArtStudioEditorUI, EditorUI) {
             return true;
         }
 
-        return EditorUI::ccTouchBegan(
-            touch,
-            event
-        );
+        return EditorUI::ccTouchBegan(touch, event);
     }
-
 
     void ccTouchMoved(
         cocos2d::CCTouch* touch,
         cocos2d::CCEvent* event
     ) {
-        if (
-            dropper_tool::touchMoved(
-                this,
-                touch
-            )
-        ) {
+        if (reference_tool::touchMoved(this, touch)) {
+            return;
+        }
+
+        if (dropper_tool::touchMoved(this, touch)) {
             return;
         }
 
@@ -161,23 +137,18 @@ class $modify(ArtStudioEditorUI, EditorUI) {
             return;
         }
 
-        EditorUI::ccTouchMoved(
-            touch,
-            event
-        );
+        EditorUI::ccTouchMoved(touch, event);
     }
-
 
     void ccTouchEnded(
         cocos2d::CCTouch* touch,
         cocos2d::CCEvent* event
     ) {
-        if (
-            dropper_tool::touchEnded(
-                this,
-                touch
-            )
-        ) {
+        if (reference_tool::touchEnded(this, touch)) {
+            return;
+        }
+
+        if (dropper_tool::touchEnded(this, touch)) {
             return;
         }
 
@@ -192,23 +163,19 @@ class $modify(ArtStudioEditorUI, EditorUI) {
             return;
         }
 
-        EditorUI::ccTouchEnded(
-            touch,
-            event
-        );
+        EditorUI::ccTouchEnded(touch, event);
     }
 
-
-    // ========================================================
-    // INITIALIZATION
-    // ========================================================
+    void onExit() {
+        reference_tool::reset(nullptr);
+        EditorUI::onExit();
+    }
 
     bool init(LevelEditorLayer* editorLayer) {
         if (!EditorUI::init(editorLayer)) {
             return false;
         }
 
-        // Reset tool states.
         g_brushActive = false;
 
         g_shapeEditorActive = false;
@@ -220,42 +187,33 @@ class $modify(ArtStudioEditorUI, EditorUI) {
 
         m_fields->savedSelection = nullptr;
 
-        editor_input::reset(
-            m_fields->input
-        );
+        editor_input::reset(m_fields->input);
 
-        // Reset Lasso.
         lasso_tool::setPreviewNode(nullptr);
         lasso_tool::setActive(false);
-
         updateLassoButtonVisual();
 
-        // Reset Fill Tool.
         fill_tool::setActive(false);
         fill_tool::setButtonBackground(nullptr);
 
-        // Reset Dropper.
         dropper_tool::setActive(false);
         dropper_tool::setButtonBackground(nullptr);
         dropper_tool::setPreviewNode(nullptr);
 
-        // Reset Shape Presets.
         shape_presets::setPreviewNode(nullptr);
         shape_presets::setActive(false);
         shape_presets::cancel();
 
         updatePresetButtonVisual();
 
-
-        // ----------------------------------------------------
-        // CREATE PREVIEW NODES
-        // ----------------------------------------------------
-
         if (
             m_editorLayer &&
             m_editorLayer->m_objectLayer
         ) {
-            // Object Brush preview.
+            reference_tool::reset(
+                m_editorLayer->m_objectLayer
+            );
+
             auto brushPreview = CCDrawNode::create();
 
             if (brushPreview) {
@@ -272,7 +230,6 @@ class $modify(ArtStudioEditorUI, EditorUI) {
                 );
             }
 
-            // Shape Editor preview.
             auto shapePreview = CCDrawNode::create();
 
             if (shapePreview) {
@@ -284,7 +241,6 @@ class $modify(ArtStudioEditorUI, EditorUI) {
                 );
             }
 
-            // Lasso preview.
             auto lassoPreview = CCDrawNode::create();
 
             if (lassoPreview) {
@@ -293,12 +249,9 @@ class $modify(ArtStudioEditorUI, EditorUI) {
                     1000002
                 );
 
-                lasso_tool::setPreviewNode(
-                    lassoPreview
-                );
+                lasso_tool::setPreviewNode(lassoPreview);
             }
 
-            // Shape Presets preview.
             auto presetPreview = CCDrawNode::create();
 
             if (presetPreview) {
@@ -307,12 +260,9 @@ class $modify(ArtStudioEditorUI, EditorUI) {
                     1000003
                 );
 
-                shape_presets::setPreviewNode(
-                    presetPreview
-                );
+                shape_presets::setPreviewNode(presetPreview);
             }
 
-            // Dropper preview.
             auto dropperPreview = CCDrawNode::create();
 
             if (dropperPreview) {
@@ -321,33 +271,18 @@ class $modify(ArtStudioEditorUI, EditorUI) {
                     1000004
                 );
 
-                dropper_tool::setPreviewNode(
-                    dropperPreview
-                );
+                dropper_tool::setPreviewNode(dropperPreview);
             }
         }
-
-
-        // ----------------------------------------------------
-        // FIND BUILD MODE
-        // ----------------------------------------------------
 
         auto buildMode = alpha::editor_tabs::getMode(
             alpha::editor_tabs::Build
         );
 
         if (!buildMode) {
-            log::warn(
-                "Allium Plus: Build mode not found"
-            );
-
+            log::warn("Allium Plus: Build mode not found");
             return true;
         }
-
-
-        // ----------------------------------------------------
-        // SAVE SELECTION WHEN LEAVING OTHER TABS
-        // ----------------------------------------------------
 
         for (auto const& tab : buildMode->getAllTabs()) {
             if (!tab) continue;
@@ -367,11 +302,6 @@ class $modify(ArtStudioEditorUI, EditorUI) {
             );
         }
 
-
-        // ----------------------------------------------------
-        // CREATE TOOLBAR
-        // ----------------------------------------------------
-
         auto buttons = art_studio_ui::createToolButtons();
 
         auto tabNode = alpha::editor_tabs::EditorTab::create(
@@ -382,18 +312,10 @@ class $modify(ArtStudioEditorUI, EditorUI) {
             log::warn(
                 "Allium Plus: failed to create toolbar tab"
             );
-
             return true;
         }
 
-        tabNode->setID(
-            "allium-plus-tab-bar"
-        );
-
-
-        // ----------------------------------------------------
-        // TAB ICON
-        // ----------------------------------------------------
+        tabNode->setID("allium-plus-tab-bar");
 
         CCNode* icon = CCSprite::create(
             "allium-plus-tab.png"_spr
@@ -413,11 +335,6 @@ class $modify(ArtStudioEditorUI, EditorUI) {
             );
         }
 
-
-        // ----------------------------------------------------
-        // REGISTER ALLIUM PLUS TAB
-        // ----------------------------------------------------
-
         auto artStudioTab = buildMode->createTab(
             "allium-plus-tab",
             tabNode,
@@ -434,7 +351,6 @@ class $modify(ArtStudioEditorUI, EditorUI) {
                     restoreTabSelection();
                 }
                 else {
-                    // Disable active tools.
                     g_brushActive = false;
 
                     g_shapeEditorActive = false;
@@ -447,12 +363,12 @@ class $modify(ArtStudioEditorUI, EditorUI) {
                     shape_presets::setActive(false);
                     shape_presets::cancel();
 
-                    // Reset touch state and preview.
+                    reference_tool::setActive(false);
+
                     editor_input::cancel(
                         m_fields->input
                     );
 
-                    // Update button visuals.
                     updateBrushButtonVisual();
                     updateLassoButtonVisual();
                     updatePresetButtonVisual();
@@ -461,11 +377,6 @@ class $modify(ArtStudioEditorUI, EditorUI) {
                 }
             }
         );
-
-
-        // ----------------------------------------------------
-        // INITIAL BUTTON VISUALS
-        // ----------------------------------------------------
 
         updateBrushButtonVisual();
         updateLassoButtonVisual();
