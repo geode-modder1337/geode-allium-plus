@@ -7,7 +7,6 @@
 
 class LevelEditorLayer;
 
-// Image Importer popup interface.
 class ImageImporterPopup : public geode::Popup {
 protected:
     std::vector<std::uint8_t> m_imageBytes;
@@ -15,12 +14,14 @@ protected:
     cocos2d::CCLabelBMFont* m_status = nullptr;
     cocos2d::CCLabelBMFont* m_countLabel = nullptr;
     cocos2d::CCLabelBMFont* m_backgroundLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_modeLabel = nullptr;
     cocos2d::CCDrawNode* m_imagePreview = nullptr;
 
     geode::SliderNode* m_countSlider = nullptr;
 
     int m_triangleCount = 2400;
     bool m_removeBackground = false;
+    bool m_polygonMode = true;
 
     bool init(std::vector<std::uint8_t> bytes);
 
@@ -44,14 +45,14 @@ public:
     );
 };
 
-// Public API shared by the popup and editor touch handler.
 namespace image_importer {
 
 bool beginPreview(
     LevelEditorLayer* editorLayer,
     std::vector<std::uint8_t> const& bytes,
     int triangleCount,
-    bool removeBackground
+    bool removeBackground,
+    bool polygonMode = true
 );
 
 bool isPreviewActive();
@@ -69,7 +70,8 @@ geode::Result<int> importImage(
     LevelEditorLayer* editorLayer,
     std::vector<std::uint8_t> const& bytes,
     int triangleCount,
-    bool removeBackground
+    bool removeBackground,
+    bool polygonMode = true
 );
 
 bool drawPopupPreview(
