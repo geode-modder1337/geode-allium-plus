@@ -52,7 +52,7 @@ void ImageImporterPopup::updateSettingsLabels() {
 
     if (m_countLabel) {
         m_countLabel->setString(
-            fmt::format("TRIANGLES: {}", m_triangleCount).c_str()
+            fmt::format("OBJECTS: {}", m_triangleCount).c_str()
         );
     }
 
@@ -207,7 +207,7 @@ void ImageImporterPopup::applyDeformedImage() {
     FLAlertLayer::create(
         "IMAGE IMPORTER",
         fmt::format(
-            "Image applied. Created {} editable triangle objects.",
+            "Image applied. Created {} editable objects.",
             count
         ).c_str(),
         "OK"
@@ -270,7 +270,6 @@ bool ImageImporterPopup::init(
         }
     );
 
-    // Режим импорта находится справа от кнопки выбора изображения.
     m_modeLabel = CCLabelBMFont::create(
         "MODE: POLYGON",
         "bigFont.fnt"
@@ -293,7 +292,7 @@ bool ImageImporterPopup::init(
     );
 
     m_countLabel = CCLabelBMFont::create(
-        "TRIANGLES: 500",
+        "OBJECTS: 2400",
         "bigFont.fnt"
     );
 
