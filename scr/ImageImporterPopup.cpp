@@ -64,6 +64,14 @@ void ImageImporterPopup::updateSettingsLabels() {
         );
     }
 
+    if (m_modeLabel) {
+        m_modeLabel->setString(
+            m_polygonMode
+                ? "MODE: POLYGON"
+                : "MODE: PIXEL"
+        );
+    }
+
     if (m_status) {
         if (image_importer::isPreviewActive()) {
             m_status->setString("IMAGE PREVIEW READY - DEFORM IT");
@@ -161,7 +169,8 @@ void ImageImporterPopup::importSelectedImage() {
         ui->m_editorLayer,
         m_imageBytes,
         m_triangleCount,
-        m_removeBackground
+        m_removeBackground,
+        m_polygonMode
     )) {
         FLAlertLayer::create(
             "IMAGE IMPORTER",
@@ -227,7 +236,6 @@ bool ImageImporterPopup::init(
         m_mainLayer->addChild(m_status);
     }
 
-    // Большая область настоящего предпросмотра изображения.
     auto previewBackground = CCLayerColor::create(
         {20, 20, 25, 255},
         150.f,
@@ -259,6 +267,28 @@ bool ImageImporterPopup::init(
         125.f,
         [this]() {
             openImagePicker();
+        }
+    );
+
+    // Режим импорта находится справа от кнопки выбора изображения.
+    m_modeLabel = CCLabelBMFont::create(
+        "MODE: POLYGON",
+        "bigFont.fnt"
+    );
+
+    if (m_modeLabel) {
+        m_modeLabel->setScale(0.25f);
+        m_modeLabel->setPosition({290.f, 98.f});
+        m_mainLayer->addChild(m_modeLabel);
+    }
+
+    addButton(
+        "SWITCH",
+        290.f,
+        125.f,
+        [this]() {
+            m_polygonMode = !m_polygonMode;
+            updateSettingsLabels();
         }
     );
 
